@@ -102,11 +102,9 @@
 1. minimax-h3-{{v}}.md
 2. minimax-h3-{{v}}.zh.md      中文审核稿
 
-数据块（禁止手写）：
-运行
-  python3 tools/units_block.py 08-镜头规划/{{SCOPE}}/units-{{v}}.md
-把输出原样贴到提示词文件末尾（shotcall-units 数据块）。
-数据块与 units 文件必须逐项一致；不一致时以 units 文件为准，停下来报告。
+数据块：不要写。
+导演台在登记这份提示词时，会用 08 的 units 文件自动生成并写入 shotcall-units 块。
+你只负责写到「编译核对」为止。
 
 编译后自检并写进文件末尾：
 - 自动可查：单元数 / 镜号 / 时长 / 帧数与 units 一致；参考图文件存在

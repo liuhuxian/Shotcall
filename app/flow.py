@@ -139,11 +139,9 @@ def _prompt_09():
 1. minimax-h3-{{v}}.md
 2. minimax-h3-{{v}}.zh.md      中文审核稿
 
-数据块（禁止手写）：
-运行（工作台仓库内）
-  python3 Shotcall/tools/units_block.py 08-镜头规划/{{SCOPE}}/units-{{v}}.md
-把输出原样贴到提示词文件末尾（shotcall-units 数据块）。
-数据块与 units 文件必须逐项一致；不一致时以 units 文件为准，停下来报告。
+数据块：不要写。
+导演台在登记这份提示词时，会用 08 的 units 文件自动生成并写入 shotcall-units 块。
+你只负责写到「编译核对」为止；如果文件里已经有旧块，保持原样即可，登记时会被替换。
 
 编译后自检并写进文件末尾：
 - 自动可查：单元数 / 镜号 / 时长 / 帧数与 units 一致；参考图文件存在
@@ -508,29 +506,30 @@ def _inputs(project: Path, step, scene=None, episode=None):
     out = []
     for key in step.get("deps") or []:
         dep = BY_KEY.get(key)
-        if dep:
-            dep_ep = None
-            if dep["scope"] == "{episode}":
-                dep_ep = episode or (scene_episode(project, scene) if scene else None)
-            a = _latest(project, dep, scene if dep["scope"] == "{scene}" else None, episode=dep_ep)
-            if a:
-                out.append(a["path"])
-                # 08 的附带产出：各自编号，取同场最新（优先已确认版）
-                for x in (dep.get("extra") or []):
-                    best = None
-                    for it in _all(project):
-                        pth = it.get("path") or ""
-                        m = re.search(x["pattern"], pth)
-                        if not m:
-                            continue
-                        if dep["scope"] == "{scene}" and m.group(1) != scene:
-                            continue
-                        score = (_ver(pth), 1 if it.get("status") == "已确认-当前" else 0)
-                        if best is None or score > best[0]:
-                            best = (score, pth)
-                    if best and best[1] not in out:
-                        out.append(best[1])
-    # 额外输入：同场某类文件的最新一版（如 09b 要读生成单元规划）
+        if not dep:
+            continue
+        dep_ep = None
+        if dep["scope"] == "{episode}":
+            dep_ep = episode or (scene_episode(project, scene) if scene else None)
+        a = _latest(project, dep, scene if dep["scope"] == "{scene}" else None, episode=dep_ep)
+        if a and a["path"] not in out:
+            out.append(a["path"])
+        # 08 的附带产出：各自编号，取同场最新（优先已确认版）；不依赖主产出是否存在
+        for x in (dep.get("extra") or []):
+            best = None
+            for it in _all(project):
+                pth = it.get("path") or ""
+                m = re.search(x["pattern"], pth)
+                if not m:
+                    continue
+                if dep["scope"] == "{scene}" and m.group(1) != scene:
+                    continue
+                score = (_ver(pth), 1 if it.get("status") == "已确认-当前" else 0)
+                if best is None or score > best[0]:
+                    best = (score, pth)
+            if best and best[1] not in out:
+                out.append(best[1])
+    # 额外输入：同场某类文件的最新一版
     for spec in step.get("extra_inputs") or []:
         pat = spec["pattern"]
         best = None
@@ -546,7 +545,7 @@ def _inputs(project: Path, step, scene=None, episode=None):
                 if m and (spec.get("scope") != "{scene}" or m.group(1) == scene):
                     if best is None or _ver(rel) >= _ver(best):
                         best = rel
-        if best:
+        if best and best not in out:
             out.append(best)
     return out
 
@@ -911,6 +910,29 @@ def register(project: Path, step_key: str, scene: str = "N001", path: str = None
     p = (project / rel).resolve()
     if not str(p).startswith(str(project.resolve()) + "/") or not p.is_file():
         raise ValueError("文件不在项目内或不存在")
+    # 09：数据块由导演台生成，Agent 不写块（外部 Agent 看不到工作台仓库）
+    if step.get("key") == "09" and rel.endswith(".md") and ".zh.md" not in rel:
+        try:
+            import unitslib as _ul
+            rec = None
+            for a in _all(project):
+                if a.get("kind") == "08 生成单元" and a.get("scope") == scene:
+                    if rec is None or _ver(a.get("path", "")) > _ver(rec.get("path", "")):
+                        rec = a
+            if not rec:
+                raise ValueError("没有已登记的 08 生成单元，无法生成数据块")
+            units_rel = rec["path"]
+            blk = _ul.build_block(project, project / units_rel, None)
+            block = "```shotcall-units\n" + _ul.normalize(blk) + "\n```"
+            txt = p.read_text(encoding="utf-8")
+            if "```shotcall-units" in txt:
+                txt = re.sub(r"```shotcall-units\n\{.*?\}\n```", block, txt, flags=re.S)
+            else:
+                txt = txt.rstrip() + "\n\n" + block + "\n"
+            p.write_text(txt, encoding="utf-8")
+        except Exception as e:
+            raise ValueError(f"自动生成 shotcall-units 失败：{str(e)[:120]}")
+
     if step["scope"] == "{scene}":
         scope = scene
     elif step["scope"] == "{episode}":

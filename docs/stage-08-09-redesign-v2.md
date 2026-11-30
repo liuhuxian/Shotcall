@@ -198,7 +198,7 @@ python3 tools/units_block.py 08-镜头规划/N001/units-v001.md > block.json
   ↓ 输出 JSON
 ```
 
-09 只做“贴进去”，不参与计算。
+09 不写数据块；登记时由导演台用 units 文件自动生成并写入，Agent 看不到工作台仓库也不影响。
 
 ### 4.5 中文审核稿
 
