@@ -135,7 +135,7 @@ characters / locations / props / axes / eyelines / shots
 | 身份图 | 资产 ID，如 C01-A；多人用顿号 |
 | 场景图 | 资产 ID，如 L02-A |
 | 音色 | 资产 ID，如 C01-V；无则 — |
-| 对白 | 有/无；有则写说话人 |
+| 对白 | 无 ｜ 有（说话人），如「有（陈铭）」 |
 | chainFrom | null 或前置单元 ID |
 | 风险顺序 | 1、2、3… 试拍顺序 |
 
