@@ -10,7 +10,7 @@
 ## 08 卡片
 
 ```text
-你是本项目执行 Agent。读项目内 .agents/skills 下的 ai-film-router，只执行 08 镜头规划。
+你是本项目执行 Agent。只执行 08 镜头规划。
 
 加载（都在项目内）：
 - .agents/skills-upstream/ai-acting-system/SKILL.md            表演主稿
@@ -75,7 +75,7 @@
 ## 09 卡片
 
 ```text
-你是本项目执行 Agent。读项目内 .agents/skills 下的 ai-film-router，只执行 09 视频提示词；加载 minimax-h3-video-prompts。
+你是本项目执行 Agent。只执行 09 视频提示词；加载 minimax-h3-video-prompts。
 
 再按需加载：
 - .agents/skills-upstream/minimax-h3-prompt-writing   官方六段式
@@ -130,8 +130,19 @@
 
 ---
 
-## 待确认
+## 已定
 
-1. 08 卡片里是否还要加载 `ai-film-router`？现在写着"读 .agents/skills 下的 ai-film-router"，如果新流程不再用它，这句要改。
-2. `tools/units_block.py` 的路径：放 `Shotcall/tools/` 还是项目内 `tools/`？
-3. 09 是否还要"四道门"的说法？v2 里已经不加载 film-cinedance。
+```
+1. 08/09 卡片不再加载 ai-film-router，删除该行
+2. tools/units_block.py 放 Shotcall/tools/（工作台仓库）
+3. 09 卡片不再出现"四道门"措辞
+```
+
+## 落地顺序
+
+```
+· 卡片文案与 STEPS 必须同时生效：
+  若只换卡片不改 STEPS，08 会产出 shot-plan 之外的文件，
+  登记与审核路径对不上，等于把流程改坏一半。
+· 因此本文件保持为"待贴"状态，等到第 4 步代码改动时一起替换。
+```
