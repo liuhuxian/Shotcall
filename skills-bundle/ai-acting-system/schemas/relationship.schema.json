@@ -1,0 +1,51 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "RelationshipDynamics",
+  "description": "Schema for interpersonal dynamics, power balance, and subtextual tension between two characters",
+  "type": "object",
+  "properties": {
+    "character_a": { "type": "string" },
+    "character_b": { "type": "string" },
+    "relationship_type": {
+      "type": "string",
+      "description": "Formal role relationship (e.g. ex-partners, boss-employee, estranged siblings)"
+    },
+    "trust": {
+      "type": "number",
+      "minimum": -10,
+      "maximum": 10,
+      "description": "Level of trust from -10 (complete suspicion/betrayal) to +10 (absolute unconditional trust)"
+    },
+    "power_balance": {
+      "type": "string",
+      "description": "Who holds the psychological or situational upper hand and how it fluctuates"
+    },
+    "history": {
+      "type": "string",
+      "description": "Shared history, debts, unresolved past moments affecting current dynamic"
+    },
+    "unspoken_conflict": {
+      "type": "string",
+      "description": "Underlying issue both know about but neither directly brings up"
+    },
+    "current_tension": {
+      "type": "string",
+      "description": "Immediate friction or urgency present in this exact moment"
+    },
+    "what_a_wants_from_b": {
+      "type": "string",
+      "description": "Actionable desire Character A pursues targeting Character B"
+    },
+    "what_b_wants_from_a": {
+      "type": "string",
+      "description": "Actionable desire Character B pursues targeting Character A"
+    }
+  },
+  "required": [
+    "character_a",
+    "character_b",
+    "relationship_type",
+    "power_balance",
+    "unspoken_conflict"
+  ]
+}

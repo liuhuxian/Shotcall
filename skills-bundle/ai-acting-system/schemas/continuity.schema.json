@@ -1,0 +1,51 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ContinuityState",
+  "description": "Schema for tracking visual, emotional, and narrative continuity across cuts, scenes, and episodes",
+  "type": "object",
+  "properties": {
+    "character_id": { "type": "string" },
+    "scene_sequence": { "type": "integer" },
+    "shot_sequence": { "type": "integer" },
+    "visual_anchors": {
+      "type": "object",
+      "properties": {
+        "wardrobe_condition": { "type": "string" },
+        "hair_makeup_state": { "type": "string" },
+        "held_props": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "hand_dominance_position": { "type": "string" },
+        "spatial_orientation": { "type": "string" }
+      },
+      "required": ["wardrobe_condition", "held_props", "spatial_orientation"]
+    },
+    "emotional_continuity": {
+      "type": "object",
+      "properties": {
+        "residual_emotion": { "type": "string" },
+        "breathing_rate": { "type": "string" },
+        "muscle_tension_area": { "type": "string" },
+        "just_learned_truth": { "type": "string" },
+        "suspicion_level": { "type": "string" }
+      },
+      "required": ["residual_emotion"]
+    },
+    "behavioral_continuity": {
+      "type": "object",
+      "properties": {
+        "uncompleted_physical_action": { "type": "string" },
+        "interrupted_speech": { "type": "string" },
+        "last_gaze_direction": { "type": "string" }
+      }
+    }
+  },
+  "required": [
+    "character_id",
+    "scene_sequence",
+    "shot_sequence",
+    "visual_anchors",
+    "emotional_continuity"
+  ]
+}

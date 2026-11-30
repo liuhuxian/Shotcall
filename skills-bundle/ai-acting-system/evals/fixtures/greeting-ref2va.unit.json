@@ -1,0 +1,25 @@
+{
+  "mode": "Ref2VA",
+  "duration_seconds": 4,
+  "shot_count": 1,
+  "illustrative": true,
+  "references": [
+    {
+      "label": "Picture 1",
+      "source": "EXAMPLE-IDENTITY-NOT-PROVIDED",
+      "role": "identity"
+    },
+    {
+      "label": "Picture 2",
+      "source": "EXAMPLE-ENVIRONMENT-NOT-PROVIDED",
+      "role": "environment"
+    }
+  ],
+  "dialogue": [
+    {
+      "speaker": "S1",
+      "language": "Chinese",
+      "text": "早。"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "mode": "T2VA",
+  "duration_seconds": 4,
+  "shot_count": 1,
+  "references": [],
+  "dialogue": [
+    {
+      "speaker": "S1",
+      "language": "Chinese",
+      "text": "早。"
+    }
+  ]
+}

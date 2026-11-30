@@ -1,0 +1,69 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CharacterPsychology",
+  "description": "Schema for character psychological foundation and subconscious layers in AI Acting System",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Name of the character"
+    },
+    "age": {
+      "type": ["integer", "null"],
+      "description": "Age of the character"
+    },
+    "background": {
+      "type": "string",
+      "description": "Social and personal background shaping habits and behavior"
+    },
+    "personality": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Core personality traits"
+    },
+    "core_desire": {
+      "type": "string",
+      "description": "Long-term underlying super-objective (e.g. security, recognition, control, love)"
+    },
+    "immediate_desire": {
+      "type": "string",
+      "description": "What the character wants in this immediate scene (e.g. make them stay, hide secret)"
+    },
+    "fear": {
+      "type": "string",
+      "description": "What the character dreads will happen if they fail or get exposed"
+    },
+    "secret": {
+      "type": "string",
+      "description": "Hidden information or feelings the character suppresses from others"
+    },
+    "values": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Moral boundaries or non-negotiable principles"
+    },
+    "emotional_wound": {
+      "type": "string",
+      "description": "Past trauma or vulnerability influencing default defensive reactions"
+    },
+    "defense_mechanism": {
+      "type": "string",
+      "description": "How the character masks vulnerability (e.g. irony, cold silence, excessive politeness)"
+    },
+    "social_mask": {
+      "type": "string",
+      "description": "The persona presented outwardly to peers vs inner reality"
+    },
+    "contradictions": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Internal contradictory impulses (e.g. desperately wants closeness but pushes people away)"
+    }
+  },
+  "required": [
+    "name",
+    "core_desire",
+    "immediate_desire",
+    "defense_mechanism"
+  ]
+}

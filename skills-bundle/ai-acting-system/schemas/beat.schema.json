@@ -1,0 +1,59 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ActionBeat",
+  "description": "Schema for indivisible performance beats within a shot or scene",
+  "type": "object",
+  "properties": {
+    "beat_id": {
+      "type": "integer",
+      "description": "Sequential index of the beat"
+    },
+    "time_range": {
+      "type": "string",
+      "description": "Estimated time duration or range in video seconds, e.g. '0-3s'"
+    },
+    "trigger": {
+      "type": "string",
+      "description": "External or internal sensory stimulus that sparks the beat (auditory, visual, thought)"
+    },
+    "objective": {
+      "type": "string",
+      "description": "Immediate micro-goal for this specific moment"
+    },
+    "action": {
+      "type": "string",
+      "description": "Active verb driving the character's behavior"
+    },
+    "tactic": {
+      "type": "string",
+      "description": "Behavioral strategy used to implement the action"
+    },
+    "reaction": {
+      "type": "string",
+      "description": "Involuntary or controlled sensory reaction following the trigger"
+    },
+    "subtext": {
+      "type": "string",
+      "description": "Unspoken thought or internal monologue occurring simultaneously"
+    },
+    "physical_behavior": {
+      "type": "string",
+      "description": "Concrete physical activity, posture, breath, or micro-movement"
+    },
+    "dialogue": {
+      "type": "string",
+      "description": "Spoken line (if any) or silence"
+    },
+    "end_state": {
+      "type": "string",
+      "description": "Psychological and physical posture transition into the next beat"
+    }
+  },
+  "required": [
+    "beat_id",
+    "trigger",
+    "action",
+    "reaction",
+    "physical_behavior"
+  ]
+}

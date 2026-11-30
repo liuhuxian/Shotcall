@@ -1854,6 +1854,10 @@ class Handler(BaseHTTPRequestHandler):
                 sc["approval"] = approvals.state(PROJECT, "scene", f"scene:{sc['id']}")
             self._send(200, json.dumps(d, ensure_ascii=False).encode("utf-8"),
                        "application/json; charset=utf-8")
+        elif path == "/api/skills/status":
+            import skillsync
+            self._send(200, json.dumps(skillsync.status(PROJECT), ensure_ascii=False).encode("utf-8"),
+                       "application/json; charset=utf-8")
         elif path == "/api/scenes/units":
             q3 = urllib.parse.parse_qs(urllib.parse.urlparse(self.query_path).query)
             sid = q3.get("scene", ["N001"])[0]
@@ -3041,6 +3045,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, json.dumps({"error": str(e)}, ensure_ascii=False).encode("utf-8"),
                            "application/json; charset=utf-8")
             return
+        if path == "/api/skills/sync":
+            try:
+                import skillsync
+                res = skillsync.sync(PROJECT)
+                self._send(200, json.dumps({"ok": True, **res}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            except Exception as e:
+                self._send(500, json.dumps({"ok": False, "error": str(e)[:200]}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            return
         if path == "/api/assets/sync-bindings":
             try:
                 out = assetsdb.sync_bindings_doc(PROJECT)
@@ -3272,6 +3286,13 @@ def start_background():
         sched.start()
     if hasattr(comfywatch, "start"):
         comfywatch.start()
+    try:
+        import skillsync
+        res = skillsync.sync(PROJECT)
+        if res.get("copied"):
+            print(f"[skills] 补齐 {len(res['copied'])} 个文件到 .agents/skills-upstream", flush=True)
+    except Exception as e:
+        print("[skills] 同步出错：", e, flush=True)
     try:
         _migrate_confirms()
     except Exception as e:

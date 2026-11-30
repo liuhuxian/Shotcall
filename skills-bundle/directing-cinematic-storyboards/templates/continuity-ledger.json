@@ -1,0 +1,235 @@
+{
+  "_schema_notes": [
+    "Machine-readable continuity state. Validated by scripts/check_continuity_ledger.py.",
+    "Keys beginning with an underscore are ignored by the validator and may hold notes.",
+    "Every ID must be unique across all namespaces (characters, locations, props, vehicles).",
+    "'locked' is a map of property -> required value. A shot that sets the same property to a",
+    "different value is reported as a contradiction, which is the point of declaring it.",
+    "Allowed screen positions: frame_left, frame_right, centre, left_third, right_third,",
+    "foreground_left, foreground_right, background_left, background_right, off_frame.",
+    "Allowed facings and gaze directions: frame_left, frame_right, camera, away, up, down.",
+    "Allowed eyeline verticals: level, slightly_up, sharply_up, slightly_down, sharply_down.",
+    "Allowed hands: left, right, both, null (not held).",
+    "Allowed travel directions: left_to_right, right_to_left, toward_camera, away_from_camera,",
+    "stationary.",
+    "Allowed axis crossing methods: camera_movement_across_line, neutral_frontal_shot,",
+    "overhead_reestablish, subject_crosses_line, new_establishing_shot, scene_transition.",
+    "An axis's 'defined_by' may name characters, props, vehicles, or locations: a",
+    "conversation axis runs between two people, but a travel axis runs between a subject and",
+    "the road or corridor it travels, which is a location feature.",
+    "An eyeline aimed at an object has no reverse. Set \"expected_reverse\": null explicitly",
+    "to say so; omitting the key entirely is reported as an unchecked eyeline."
+  ],
+
+  "project": {
+    "title": "Example — INT. OFFICE two-hander",
+    "aspect_ratio": "16:9",
+    "target_duration_seconds": 30,
+    "rendering_treatment": "photographic",
+    "still_image_model": "nano-banana"
+  },
+
+  "characters": {
+    "CHAR_A": {
+      "name": "The signatory",
+      "identity": "Mid-forties, long oval face, heavy straight brows, short dark hair greying at the temples and pushed back without a parting, three-day stubble, deep-set eyes, small vertical scar through the left eyebrow.",
+      "eye_height_cm_seated": 115,
+      "eye_height_cm_standing": 172,
+      "wardrobe": {
+        "W1": {
+          "description": "Charcoal wool overcoat over a grey crew-neck, no tie.",
+          "scenes": ["SC01"]
+        }
+      },
+      "locked": {
+        "wardrobe": "W1",
+        "hair": "short, greying at the temples, pushed back, no parting"
+      },
+      "variable": ["stubble density", "tie state (none in this project)"]
+    },
+    "CHAR_B": {
+      "name": "The one who already knew",
+      "identity": "Late thirties, square jaw, dark hair cut short and neat, clean-shaven, wire-frame glasses.",
+      "eye_height_cm_standing": 165,
+      "wardrobe": {
+        "W1": {
+          "description": "Navy suit jacket, open collar, no tie.",
+          "scenes": ["SC01"]
+        }
+      },
+      "locked": {
+        "wardrobe": "W1",
+        "glasses": "wire-frame, thin, rectangular"
+      },
+      "variable": []
+    }
+  },
+
+  "locations": {
+    "LOC_OFFICE": {
+      "description": "Plain corporate office, roughly 5 x 4 m, a desk across the short axis.",
+      "anchors": [
+        "Full-height window on the west wall, behind CHAR_B from the A-side",
+        "Corridor door on the east wall, behind CHAR_A from the A-side",
+        "Filing cabinet against the south wall — the camera never passes it"
+      ],
+      "materials": "Pale plaster walls, grey carpet tile, light oak desk",
+      "time_of_day": "Late afternoon",
+      "weather": "Overcast, breaking",
+      "locked": {
+        "key_light_direction": "camera-left",
+        "key_light_quality": "soft directional",
+        "desk_position": "between the door and the window"
+      },
+      "variable": ["cloud pattern through the window", "dust in the light"]
+    }
+  },
+
+  "props": {
+    "PROP_FOLDER": {
+      "description": "Manila folder, A4, unmarked, slightly worn at the corners.",
+      "states": ["closed", "open"],
+      "default_hand": "right",
+      "orientation_convention": "long edge toward CHAR_A",
+      "locked": {
+        "colour": "manila",
+        "markings": "none — no legible text at any point"
+      }
+    }
+  },
+
+  "vehicles": {},
+
+  "axes": {
+    "AXIS_SC01_A": {
+      "scene": "SC01",
+      "defined_by": ["CHAR_A", "CHAR_B"],
+      "approved_side": "A",
+      "side_description": "the window wall side; the camera never passes the filing cabinet",
+      "screen_assignments": {
+        "CHAR_A": "frame_left",
+        "CHAR_B": "frame_right"
+      },
+      "crossings": []
+    }
+  },
+
+  "eyelines": {
+    "EYE_SC01_01": {
+      "scene": "SC01",
+      "looker": "CHAR_A",
+      "target": "CHAR_B",
+      "direction": "frame_right",
+      "vertical": "slightly_up",
+      "expected_reverse": {
+        "looker": "CHAR_B",
+        "target": "CHAR_A",
+        "direction": "frame_left",
+        "vertical": "slightly_down"
+      }
+    }
+  },
+
+  "shots": {
+    "SC01-S010": {
+      "scene": "SC01",
+      "location": "LOC_OFFICE",
+      "axis": "AXIS_SC01_A",
+      "camera_side": "A",
+      "duration_seconds": 3.5,
+      "priority": "Essential",
+      "characters": ["CHAR_A"],
+      "screen_positions": { "CHAR_A": "centre" },
+      "facing": { "CHAR_A": "camera" },
+      "wardrobe": { "CHAR_A": "W1" },
+      "props": {
+        "PROP_FOLDER": {
+          "state": "closed",
+          "hand": null,
+          "position": "centre of the desk"
+        }
+      },
+      "vehicles": {},
+      "light_direction": "camera-left",
+      "entry_edge": null,
+      "exit_edge": null
+    },
+
+    "SC01-S020": {
+      "scene": "SC01",
+      "location": "LOC_OFFICE",
+      "axis": "AXIS_SC01_A",
+      "camera_side": "A",
+      "duration_seconds": 4,
+      "priority": "Essential",
+      "characters": ["CHAR_A", "CHAR_B"],
+      "screen_positions": {
+        "CHAR_A": "right_third",
+        "CHAR_B": "foreground_left"
+      },
+      "facing": { "CHAR_A": "frame_left", "CHAR_B": "frame_right" },
+      "eyelines": ["EYE_SC01_01"],
+      "wardrobe": { "CHAR_A": "W1", "CHAR_B": "W1" },
+      "props": {
+        "PROP_FOLDER": {
+          "state": "closed",
+          "hand": null,
+          "position": "centre of the desk"
+        }
+      },
+      "vehicles": {},
+      "light_direction": "camera-left",
+      "entry_edge": null,
+      "exit_edge": null
+    },
+
+    "SC01-S030": {
+      "scene": "SC01",
+      "location": "LOC_OFFICE",
+      "axis": "AXIS_SC01_A",
+      "camera_side": "on_axis",
+      "duration_seconds": 1.5,
+      "priority": "Hero",
+      "characters": ["CHAR_A"],
+      "screen_positions": { "CHAR_A": "off_frame" },
+      "facing": {},
+      "wardrobe": { "CHAR_A": "W1" },
+      "props": {
+        "PROP_FOLDER": {
+          "state": "open",
+          "hand": "right",
+          "position": "open on the desk, CHAR_A's right hand resting on it"
+        }
+      },
+      "vehicles": {},
+      "light_direction": "camera-left",
+      "entry_edge": null,
+      "exit_edge": null
+    },
+
+    "SC01-S040": {
+      "scene": "SC01",
+      "location": "LOC_OFFICE",
+      "axis": "AXIS_SC01_A",
+      "camera_side": "A",
+      "duration_seconds": 2.5,
+      "priority": "Essential",
+      "characters": ["CHAR_A"],
+      "screen_positions": { "CHAR_A": "left_third" },
+      "facing": { "CHAR_A": "frame_right" },
+      "eyelines": ["EYE_SC01_01"],
+      "wardrobe": { "CHAR_A": "W1" },
+      "props": {
+        "PROP_FOLDER": {
+          "state": "open",
+          "hand": null,
+          "position": "open on the desk, below the frame"
+        }
+      },
+      "vehicles": {},
+      "light_direction": "camera-left",
+      "entry_edge": null,
+      "exit_edge": null
+    }
+  }
+}

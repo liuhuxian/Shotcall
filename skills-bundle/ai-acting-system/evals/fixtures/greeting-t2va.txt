@@ -1,0 +1,5 @@
+integrated_multimodal_description: [Shot 1] Live-action, a medium close-up frames a 43-year-old Chinese man with a full build, short black hair and thin rectangular glasses. He stands beside a classroom corridor window, wearing a pale grey long-sleeved shirt. The camera holds a static shot at his eye level. His colleague is off-screen to frame left. He settles his gaze on that colleague and answers in a clear middle-aged male voice at a natural conversational pace (S1), <d>[Chinese]早。</d> His lips close after the brief greeting. His eyes remain on his colleague while his shoulders and weight begin to orient toward the corridor exit. Gentle breathing moves the shirt at his chest. Soft daylight enters from the open west side of the corridor; the classroom window frame forms a blurred vertical behind him. The shot ends with his body oriented toward the exit and his mouth closed.
+
+overall_soundscape: Distant students read inside the classroom, with light corridor room tone and a quiet breath from the man.
+
+non_diegetic_music: N/A

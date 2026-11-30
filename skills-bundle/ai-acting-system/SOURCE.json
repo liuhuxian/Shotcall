@@ -1,0 +1,6 @@
+{
+  "repo": "https://github.com/wangsalin/ai-acting-system",
+  "upstreamCommit": "3f7e21db813029f9eb86a0d8db1c544b06be8d98",
+  "adapted": "h3-adapted-1.0.0（项目内改造：H3 目标、中文主稿、去掉负向堆叠）",
+  "installedAt": "2026-11-30"
+}

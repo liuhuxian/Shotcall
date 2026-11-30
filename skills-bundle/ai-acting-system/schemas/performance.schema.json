@@ -1,0 +1,83 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "PerformanceSpecification",
+  "description": "Schema for complete synthesized performance direction and video model execution prompt",
+  "type": "object",
+  "properties": {
+    "shot_id": { "type": "string" },
+    "shot_type": {
+      "type": "string",
+      "enum": ["extreme_close_up", "close_up", "medium_close_up", "medium_shot", "full_shot", "long_shot"]
+    },
+    "acting_intensity": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5,
+      "description": "1: extreme restraint, 2: naturalistic (default), 3: expressive, 4: dramatic, 5: stylized"
+    },
+    "character_state": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "objective": { "type": "string" },
+        "obstacle": { "type": "string" },
+        "subtext": { "type": "string" },
+        "emotional_residue": { "type": "string" }
+      },
+      "required": ["name", "objective", "obstacle", "subtext"]
+    },
+    "beats": {
+      "type": "array",
+      "items": { "$ref": "beat.schema.json" }
+    },
+    "camera_acting": {
+      "type": "object",
+      "properties": {
+        "shot_scale": { "type": "string" },
+        "movement_scale": { "type": "string" },
+        "gaze_focal_point": { "type": "string" },
+        "facial_restraint_rules": { "type": "string" }
+      },
+      "required": ["shot_scale", "movement_scale", "gaze_focal_point"]
+    },
+    "voice_delivery": {
+      "type": "object",
+      "properties": {
+        "volume": { "type": "string" },
+        "tempo": { "type": "string" },
+        "breath_rhythm": { "type": "string" },
+        "pause_patterns": { "type": "string" },
+        "emphasis_words": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "continuity": {
+      "type": "object",
+      "properties": {
+        "prev_shot_state": { "type": "string" },
+        "current_shot_posture": { "type": "string" },
+        "next_shot_handoff": { "type": "string" }
+      }
+    },
+    "video_model_prompt": {
+      "type": "string",
+      "description": "Target video generation prompt in English, using concrete visual and behavioral language"
+    },
+    "negative_constraints": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Specific list of forbidden AI-artifact behaviors (e.g. no sudden tears, no exaggerated smiling)"
+    }
+  },
+  "required": [
+    "shot_type",
+    "acting_intensity",
+    "character_state",
+    "beats",
+    "camera_acting",
+    "video_model_prompt",
+    "negative_constraints"
+  ]
+}

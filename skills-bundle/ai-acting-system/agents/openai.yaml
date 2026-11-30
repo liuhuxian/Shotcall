@@ -1,0 +1,4 @@
+interface:
+  display_name: "AI表演系统 H3适配版"
+  short_description: "为H3设计自然表演与准确对白，维护跨镜状态并按实际素材编译官方结构"
+  default_prompt: "使用 $ai-acting-system 基于我的剧本设计H3可执行表演，保留准确对白和已有拍法。"

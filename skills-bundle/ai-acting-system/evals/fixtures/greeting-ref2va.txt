@@ -1,0 +1,20 @@
+subject_definitions:
+<Subject 1> is the man whose identity comes from <Picture 1>, with a full build, short black hair and rectangular glasses.
+<Subject 2> is the classroom corridor environment in <Picture 2>, with a classroom window wall on the east side and an open railing on the west side.
+
+summary:
+[reference generation] <Subject 1> gives a brief greeting to an off-screen colleague in <Subject 2>. <Picture 1> provides identity and <Picture 2> provides the environment; neither image is a strict first-frame anchor.
+
+retention_analysis:
+<Subject 1> (appears in [Shot 1]): fully_preserved - facial identity, hair, glasses and full build.
+<Subject 2> (appears in [Shot 1]): fully_preserved - the relative positions of the classroom window wall and open railing.
+
+detailed_description:
+The target uses live-action natural proportions and soft morning daylight.
+[Shot 1] A static medium close-up at eye level frames <Subject 1> in <Subject 2>. He wears a pale grey shirt and stands beside the classroom window, his face turned toward an off-screen colleague at frame left. His hands are below the frame. Soft light from the open west side illuminates him; the classroom window frame sits softly behind him. His eyes settle on the colleague. Using a clear middle-aged male voice at a natural conversational pace, <Subject 1> (S1) answers, <d>[Chinese]早。</d> His lips close after the short greeting. His gaze stays with the colleague as his weight begins to shift toward the corridor exit. Gentle breathing moves his chest. At the end his body is oriented toward the exit while his face remains turned toward the colleague.
+
+overall_soundscape:
+Distant students read inside the classroom, accompanied by light corridor room tone and the man's quiet breathing.
+
+non_diegetic_music:
+N/A

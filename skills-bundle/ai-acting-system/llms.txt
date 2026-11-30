@@ -1,0 +1,9 @@
+# AI Acting System H3 adapted 1.0.0
+
+- SKILL.md: current entry and routing
+- references/performance-contract.md: performance and handoff
+- references/h3-format.md: H3 official format and unit manifest
+- references/adaptation-notes.md: provenance and changes
+- evals/behavior-cases.md: behavioral review cases
+- scripts/validate_h3.py: offline structure validation
+- scripts/test_validate_h3.py: offline tests, not video benchmarks

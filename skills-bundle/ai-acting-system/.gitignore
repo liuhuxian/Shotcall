@@ -1,0 +1,8 @@
+# Xianyu & Virtual Assets
+闲鱼*
+*.zip
+
+# System & OS Files
+.DS_Store
+Thumbs.db
+*.log

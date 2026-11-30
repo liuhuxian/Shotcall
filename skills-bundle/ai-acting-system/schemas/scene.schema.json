@@ -1,0 +1,45 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "SceneObjective",
+  "description": "Schema for dramatic units, goals, obstacles, tactics, and stakes in a scene",
+  "type": "object",
+  "properties": {
+    "scene_id": { "type": "string" },
+    "scene_goal": {
+      "type": "string",
+      "description": "The dramatic event or core shift that must happen across the scene"
+    },
+    "character_objectives": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "character": { "type": "string" },
+          "objective": {
+            "type": "string",
+            "description": "Active physical/psychological pursuit (verb-oriented, e.g. force confession, extract apology)"
+          },
+          "obstacle": {
+            "type": "string",
+            "description": "What stops them (external environment, opponent's stonewalling, or inner pride)"
+          },
+          "stakes": {
+            "type": "string",
+            "description": "What will be lost if the objective fails"
+          },
+          "action": {
+            "type": "string",
+            "description": "Active physical/verbal verb executed to overcome obstacle"
+          },
+          "tactic": {
+            "type": "string",
+            "description": "Specific approach employed (e.g. feign indifference, soften voice, corner with evidence)"
+          },
+          "expected_result": { "type": "string" }
+        },
+        "required": ["character", "objective", "obstacle", "stakes", "action", "tactic"]
+      }
+    }
+  },
+  "required": ["scene_goal", "character_objectives"]
+}

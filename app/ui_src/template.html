@@ -3306,6 +3306,7 @@ function sStageBody(no){
 function sStage(){
   const d = STG.data;
   if(!d){ if(!STG.loading) loadStages().then(()=>render()); return `<div class="dim">读取中…</div>`; }
+  if(!SKILLS.data && !SKILLS.loading){ SKILLS.loading = true; loadSkills().then(()=>{ SKILLS.loading=false; render(); }); }
   const no = state.stage || (d.stages[0]||{}).no;
   return sStageBody(no);
 }
@@ -3402,6 +3403,23 @@ function sArts(){
 }
 
 /* ---------- 校验 ---------- */
+let SKILLS = {data:null, loading:false};
+
+async function loadSkills(force){
+  if(SKILLS.data && !force) return SKILLS.data;
+  try{ SKILLS.data = await (await fetch('/api/skills/status')).json(); }catch(e){ SKILLS.data = null; }
+  return SKILLS.data;
+}
+
+async function syncSkills(){
+  toast('正在同步技能…');
+  const r = await fetch('/api/skills/sync', {method:'POST'});
+  const j = await r.json();
+  if(!r.ok || !j.ok) return toast(j.error||'同步失败');
+  toast('已补齐 ' + (j.copied||[]).length + ' 个文件；本地改动 ' + (j.keptLocal||[]).length + ' 个未覆盖');
+  await loadSkills(true); render();
+}
+
 function sVerify(){
   const d = STG.data;
   if(!d){ if(!STG.loading) loadStages().then(()=>render()); return `<div class="dim">读取中…</div>`; }
@@ -3421,6 +3439,17 @@ function sVerify(){
     <div class="card"><div class="muted" style="font-size:12px">失效依赖</div><div class="kpi">${s.staleDeps||0}</div></div>
     <div class="card"><div class="muted" style="font-size:12px">哈希一致</div><div class="kpi" style="color:var(--ok)">${(s.total||0)-(s.modified||0)-(s.missing||0)}</div></div>
   </div>
+  <div class="panel"><div class="ph"><span>项目技能</span>
+    <span class="dim">.agents/skills-upstream · 缺的补、改过的不覆盖</span></div>
+    <div class="pb">${(()=>{ const k = SKILLS.data; if(!k) return '<div class="dim" style="font-size:12.5px">读取中…</div>';
+      const miss = (k.missing||[]).length, diff = (k.diff||[]).length, ok = (k.ok||[]).length;
+      return `<div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;font-size:12px">
+        <span>一致 <b style="color:var(--ok)">${ok}</b></span>
+        <span>缺失 <b style="color:${miss?'var(--bad)':'#8b95a6'}">${miss}</b></span>
+        <span>本地已改 <b style="color:${diff?'var(--warn)':'#8b95a6'}">${diff}</b></span>
+        <button class="btn acc" style="font-size:11px;padding:3px 12px" onclick="syncSkills()">同步技能</button>
+        <span class="dim">缺失文件会补齐；本地改过的保留不覆盖</span>
+      </div>${miss?`<div class="dim" style="font-size:11px;margin-top:6px">缺：${(k.missing||[]).slice(0,6).map(esc).join('、')}${miss>6?' 等':''}</div>`:''}`; })()}</div></div>
   <div class="panel"><div class="ph"><span>异常明细</span><span class="dim">按登记时记录的 sha256 比对当前文件</span></div>
     <div class="pb">${bad.length?`<table><thead><tr><th style="width:40px">阶段</th><th>成果路径</th>
       <th style="width:110px;text-align:center">文件</th><th>失效依赖</th></tr></thead><tbody>${rows}</tbody></table>`
