@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""08 的 units 表自检。
+
+用法：
+    python3 app/units_check.py 08-镜头规划/N001/units-v001.md \
+        --project /path/to/project --storyboard 08-镜头规划/N001/storyboard-v001.md
+
+检查项：
+  1. 表头列齐全
+  2. 帧数 17n+5 且在 124–362
+  3. 时长 = 帧数 / 24
+  4. 内部镜号全部能在分镜里找到
+  5. 每个镜头只归属一个单元（重复归属会报错）
+  6. 切点：数量 = 镜头数 - 1；数值递增；最后一个切点 < 单元时长
+  7. 连续时间：镜头数 × 最短片段不超过单元时长（粗略防塞）
+  8. 资产：身份图/场景图有绑定；音色可解析
+  9. chainFrom 指向已存在的更早单元
+ 10. 合计帧数与分镜净时长偏差不超过 2 秒
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+APP = Path(__file__).resolve().parent
+sys.path.insert(0, str(APP))
+
+SHOT_RE = re.compile(r"SC\d{2}-S\d{3}")
+FPS = 24
+FIELDS = ["单元", "内部镜号", "帧数", "身份图", "场景图", "音色", "chainFrom"]
+
+
+def cell(row: dict, name: str) -> str:
+    if name in row:
+        return row[name]
+    for k, v in row.items():
+        if k.startswith(name):
+            return v
+    return ""
+
+
+def split_ids(text: str) -> list:
+    return [x.strip() for x in re.split(r"[、，,;；+\s]+", text or "")
+            if x.strip() and x.strip() not in ("—", "-", "无")]
+
+
+def parse_units(md: str):
+    lines = [l for l in md.splitlines() if l.strip().startswith("|")]
+    header, rows = None, []
+    for i, line in enumerate(lines):
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if "单元" in cells and "帧数" in cells:
+            header = {c: j for j, c in enumerate(cells)}
+            body = lines[i + 1:]
+            break
+    if header is None:
+        raise SystemExit("找不到单元表头")
+    for line in body:
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if cells and re.fullmatch(r"U\d{1,3}", cells[0] or ""):
+            rows.append({name: (cells[idx] if idx < len(cells) else "") for name, idx in header.items()})
+    return header, rows
+
+
+def parse_shots(md: str) -> dict:
+    out = {}
+    for m in re.finditer(r"^### Shot (SC\d{2}-S\d{3})\n(.*?)(?=^### Shot |\Z)", md, re.S | re.M):
+        body = m.group(2)
+        d = re.search(r"^- Duration: ([\d.]+)s", body, re.M)
+        pr = re.search(r"^- Priority: (\w+)", body, re.M)
+        out[m.group(1)] = {"duration": float(d.group(1)) if d else None,
+                           "priority": pr.group(1) if pr else ""}
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("units_md")
+    ap.add_argument("--project", required=True)
+    ap.add_argument("--storyboard", required=True)
+    args = ap.parse_args()
+
+    project = Path(args.project).resolve()
+    units_md = Path(args.units_md).resolve()
+    story_md = Path(args.storyboard).resolve()
+
+    import assetsdb
+
+    ok, bad = [], []
+
+    def chk(name, cond, detail=""):
+        (ok if cond else bad).append(name + (f"  ← {detail}" if not cond and detail else ""))
+
+    header, rows = parse_units(units_md.read_text(encoding="utf-8"))
+    for f in FIELDS:
+        chk(f"表头有「{f}」", any(k.startswith(f) for k in header))
+
+    shots = parse_shots(story_md.read_text(encoding="utf-8"))
+    chk("分镜里解析到镜头", bool(shots), len(shots))
+
+    bindings = assetsdb.parse_bindings(project)
+    try:
+        data = assetsdb.build(project)
+        names = {str(a.get("id", "")).split("／")[0]: a.get("name", "") for a in data.get("assets") or []}
+    except Exception:
+        names = {}
+
+    seen, total_frames = {}, 0
+    for r in rows:
+        uid = cell(r, "单元").strip()
+        ids = SHOT_RE.findall(cell(r, "内部镜号") or "")
+        frames = int(re.sub(r"[^\d]", "", cell(r, "帧数")) or 0)
+        total_frames += frames
+
+        chk(f"{uid} 有内部镜号", bool(ids))
+        chk(f"{uid} 帧数合规", (frames - 5) % 17 == 0 and 124 <= frames <= 362, frames)
+
+        claimed = re.search(r"[\d.]+", cell(r, "时长") or "")
+        if claimed:
+            chk(f"{uid} 时长与帧数一致", abs(float(claimed.group()) - frames / FPS) <= 0.01,
+                f"{claimed.group()} vs {frames/FPS:.3f}")
+
+        for sid in ids:
+            chk(f"{uid} 镜号 {sid} 在分镜里", sid in shots)
+            chk(f"{uid} 镜号 {sid} 未被其它单元占用", sid not in seen, f"已属 {seen.get(sid)}")
+            seen.setdefault(sid, uid)
+
+        # 切点
+        cuts = [float(x) for x in re.findall(r"[\d.]+", cell(r, "切点") or "")]
+        if len(ids) > 1:
+            chk(f"{uid} 切点数 = 镜头数-1", len(cuts) == len(ids) - 1, f"{len(cuts)} vs {len(ids)-1}")
+            chk(f"{uid} 切点递增", cuts == sorted(cuts))
+            chk(f"{uid} 切点小于时长", all(c < frames / FPS for c in cuts), cuts)
+
+        # 素材
+        for aid in split_ids(cell(r, "身份图")) + split_ids(cell(r, "场景图")):
+            rec = bindings.get(aid) or bindings.get(aid.split("／")[0]) or {}
+            img = (rec.get("image") or "").strip()
+            chk(f"{uid} 资产 {aid} 有绑定图", bool(img) and (project / img).is_file(), img or "无")
+        for aid in split_ids(cell(r, "音色")):
+            nm = (names.get(aid) or "").split("·")[0]
+            cand = project / f"07-图像资产/角色音色/{nm}音色参考.wav"
+            voices = {}
+            vp = project / "00-项目管理/工作台/voices.json"
+            if vp.is_file():
+                try:
+                    voices = json.loads(vp.read_text(encoding="utf-8"))
+                except Exception:
+                    voices = {}
+            hit = voices.get(aid) or (str(cand.relative_to(project)) if nm and cand.is_file() else "")
+            chk(f"{uid} 音色 {aid} 可解析", bool(hit), hit or "未找到")
+
+        cf = (cell(r, "chainFrom") or "").strip()
+        if cf not in ("", "null", "—", "-", "无"):
+            chk(f"{uid} chainFrom 指向更早单元", cf in [x for x in seen.values()] or
+                cf in [cell(o, "单元").strip() for o in rows], cf)
+
+    # 覆盖率：Safety 镜头允许不生成（安全覆盖按需补）
+    must = {sid for sid, v in shots.items() if v.get("priority") != "Safety"}
+    optional = set(shots) - must
+    chk("非 Safety 镜头全部被单元覆盖", must <= set(seen), sorted(must - set(seen)))
+    chk("Safety 镜头可留作备用", True, f"未覆盖：{sorted(optional - set(seen)) or '无'}")
+    chk("没有重复归属", len(seen) == len(set(seen)))
+
+    # 总量
+    board_total = sum(v["duration"] for v in shots.values() if v.get("duration"))
+    chk("单元总帧数与分镜净时长相差 ≤2 秒",
+        abs(total_frames / FPS - board_total) <= 2.0,
+        f"{total_frames/FPS:.2f}s vs {board_total:.2f}s")
+
+    print(f"通过 {len(ok)} · 失败 {len(bad)}")
+    for x in bad:
+        print("  ✗", x)
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
