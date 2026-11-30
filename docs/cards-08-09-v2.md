@@ -105,7 +105,7 @@
 数据块（禁止手写）：
 运行
   python3 tools/units_block.py 08-镜头规划/{{SCOPE}}/units-{{v}}.md
-把输出原样贴到提示词文件末尾（```shotcall-units 块）。
+把输出原样贴到提示词文件末尾（shotcall-units 数据块）。
 数据块与 units 文件必须逐项一致；不一致时以 units 文件为准，停下来报告。
 
 编译后自检并写进文件末尾：
