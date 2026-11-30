@@ -80,17 +80,60 @@ def material_map(project: Path, scene: str) -> dict:
     return out
 
 
+def _unit_map(project: Path, scene: str) -> dict:
+    """units 表：镜头 -> 单元。"""
+    d = project / PLAN_DIR / scene
+    f = next(iter(sorted(d.glob("units-v*.md"))), None) if d.is_dir() else None
+    out = {}
+    if not f:
+        return out
+    for m in re.finditer(r"^\|\s*(U\d{1,3})\s*\|([^\n]*)$", f.read_text(encoding="utf-8"), re.M):
+        cells = [c.strip() for c in m.group(2).split("|")]
+        if cells:
+            for sid in re.findall(r"SC\d{2}-S\d{3}", cells[0]):
+                out[sid] = m.group(1)
+    return out
+
+
+def _storyboard_records(project: Path, scene: str, f: Path) -> list:
+    txt = f.read_text(encoding="utf-8")
+    umap = _unit_map(project, scene)
+    out = []
+    for m in re.finditer(r"^### Shot (SC\d{2}-S\d{3})\n(.*?)(?=^### Shot |\Z)", txt, re.S | re.M):
+        sid, body = m.group(1), m.group(2)
+        fields = {k.strip().lower(): v.strip() for k, v in re.findall(r"^- ([A-Za-z][A-Za-z /]*?): (.+)$", body, re.M)}
+        try:
+            dur = float(re.search(r"[\d.]+", fields.get("duration", "")).group())
+        except Exception:
+            dur = 0.0
+        title = fields.get("covers") or fields.get("narrative purpose") or sid
+        out.append({
+            "id": sid, "title": title[:40], "source": str(f.relative_to(project)),
+            "duration": dur, "durationText": f"{dur:g}", "size": fields.get("shot size", ""),
+            "camera": " · ".join(x for x in (fields.get("camera position", ""), fields.get("camera movement", "")) if x),
+            "unit": umap.get(sid, ""),
+            "action": fields.get("blocking", ""), "performance": fields.get("performance beat", ""),
+            "composition": fields.get("composition", ""), "light": fields.get("lighting intention", ""),
+            "firstFrame": "", "lastFrame": "",
+            "assets": fields.get("continuity dependencies", ""),
+            "priority": fields.get("priority", ""), "body": body.strip(),
+        })
+    return out
+
+
 def shot_details(project: Path, scene: str) -> list:
-    """08 镜头规划里的逐镜明细。"""
+    """08 镜头规划里的逐镜明细（新格式 storyboard，兼容旧 shot-plan）。"""
     d = project / PLAN_DIR / scene
     if not d.is_dir():
         return []
+    boards = sorted(d.glob("storyboard-v*.md"))
+    if boards:
+        return _storyboard_records(project, scene, boards[-1])
     f = next(iter(sorted(d.glob("shot-plan*.md"))), None)
     if not f:
         return []
     txt = f.read_text(encoding="utf-8")
 
-    # 总表：镜号 -> 时长/景别/机位/单元
     table = {}
     for m in re.finditer(r"^\|\s*(SH\d{3})\s*\|([^\n]*)$", txt, re.M):
         cells = [c.strip() for c in m.group(2).split("|")]
@@ -111,63 +154,22 @@ def shot_details(project: Path, scene: str) -> list:
             return ""
 
         row = table.get(sid, {})
-        raw_dur = row.get("duration", "")
+        raw = row.get("duration", "")
         try:
-            dur_num = float(str(raw_dur).replace("s", "").strip())
+            dur = float(str(raw).replace("s", "").strip())
         except Exception:
-            dur_num = 0
+            dur = 0.0
         out.append({
             "id": sid, "title": title, "source": str(f.relative_to(project)),
-            "duration": dur_num, "durationText": str(raw_dur), "size": row.get("size", ""),
+            "duration": dur, "durationText": str(raw), "size": row.get("size", ""),
             "camera": row.get("camera", ""), "unit": row.get("unit", ""),
-            "action": grab("动作与节拍", "动作与表演"),
-            "performance": grab("表演"),
-            "composition": grab("构图"),
-            "light": grab("光线"),
-            "firstFrame": grab("首态", "首帧硬状态"),
-            "lastFrame": grab("尾态", "尾帧硬状态"),
-            "assets": grab("依据素材", "依据资产"),
+            "action": grab("动作与节拍", "动作与表演"), "performance": grab("表演"),
+            "composition": grab("构图"), "light": grab("光线"),
+            "firstFrame": grab("首态", "首帧硬状态"), "lastFrame": grab("尾态", "尾帧硬状态"),
+            "assets": grab("依据素材", "依据资产"), "priority": "",
             "body": body.strip(),
         })
     return out
-
-
-def unit_details(project: Path, scene: str) -> dict:
-    """镜头页「按单元」视图：单元 → 内部镜号、时长、帧数、切点、素材、生成状态。"""
-    import vjobs
-    plan_units = {}
-    d = project / PLAN_DIR / scene
-    f = next(iter(sorted(d.glob("shot-plan*.md"))), None) if d.is_dir() else None
-    if f:
-        txt = f.read_text(encoding="utf-8")
-        sec = txt.split("## 生成单元定义", 1)
-        if len(sec) == 2:
-            for m in re.finditer(r"^\|\s*(U\d{3})\s*\|([^\n]*)$", sec[1].split("## ", 1)[0], re.M):
-                cells = [c.strip() for c in m.group(2).split("|")]
-                plan_units[m.group(1)] = {
-                    "inner": cells[0] if len(cells) > 0 else "",
-                    "frames": cells[2] if len(cells) > 2 else "",
-                    "cut": cells[-1] if cells else "",
-                }
-    units = vjobs.parse_units(project, scene)
-    jobs = [j for j in vjobs.list_jobs(project=project) if j.get("scene") == scene]
-    out = []
-    for u in units:
-        mine = [j for j in jobs if j.get("unit") == u["id"]]
-        done = [j for j in mine if j.get("status") == "done" and j.get("file")]
-        run = [j for j in mine if j.get("status") in ("running", "dispatched", "queued")]
-        pu = plan_units.get(u["id"], {})
-        out.append({
-            "id": u["id"], "shots": u.get("shots", ""), "seconds": u.get("seconds"),
-            "frames": pu.get("frames") or (round((u.get("seconds") or 0) * 24) if u.get("seconds") else ""),
-            "cut": pu.get("cut", ""), "inner": pu.get("inner", ""),
-            "refs": [r for r in (u.get("refs") or []) if r.get("exists")],
-            "audios": [a for a in (u.get("audios") or []) if a.get("exists")],
-            "chainFrom": u.get("chainFrom"),
-            "done": len(done), "running": bool(run),
-            "zh": (u.get("zh") or "").strip(),
-        })
-    return {"scene": scene, "source": (str(f.relative_to(project)) if f else ""), "units": out}
 
 
 def scene_status(project: Path, scene: str) -> dict:

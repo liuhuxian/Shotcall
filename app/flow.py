@@ -49,89 +49,108 @@ def _prompt_05():
 
 
 def _prompt_08():
-    return """你是本项目执行 Agent。读项目内 .agents/skills 下的 ai-film-router，只执行 08 镜头规划；加载 film-cinedance（前三道门）。
+    return """你是本项目执行 Agent。只执行 08 镜头规划。
 
-再按需加载（都在项目内）：
-- .agents/skills-upstream/performance-direction（表演节拍、视线、口型）
-- .agents/skills-upstream/cinematography（构图、镜头语言、运镜）
-- .agents/skills-upstream/lighting-direction（光位、光比、色温）
-- 00-项目管理/LOCAL-FACTS.md（帧数规则、能力字段、声音四类）
+加载（都在项目内）：
+- .agents/skills-upstream/ai-acting-system/SKILL.md               表演主稿
+- .agents/skills-upstream/directing-cinematic-storyboards/SKILL.md 分镜
+- .agents/skills-upstream/h3-storyboard/SKILL.md                   单元复核与风险拆分
+- 00-项目管理/LOCAL-FACTS.md                                       帧数、能力、声音四类
 
 项目根：{{PROJECT}}
 场次：{{SCOPE}}
-本场模型：见 00-项目管理/project-status.md 与 00-项目管理/工作台/models.json
 输入：
 {{INPUTS}}
 
-把导演要拍的画面写成可执行的文字，产出三份文件（同一版本号，作为一组交付）：
-1. 08-镜头规划/{{SCOPE}}/shot-plan-{{v}}.md
-   含：本场要什么 / 镜头总表 / 逐镜（动作、表演、构图、光线、首尾状态、对白、依据素材）/
-       生成单元定义 / 声音分层 / 自检
-2. 08-镜头规划/{{SCOPE}}/scene-space-map-{{v}}.md
-3. 08-镜头规划/{{SCOPE}}/reference-map-{{v}}.md
+产出四件，放在 08-镜头规划/{{SCOPE}}/：
 
-生成单元规则（本卡的核心决策，09 只照抄、不重算）：
-- 默认 1 镜 = 1 单元
-- 合并多镜进一条：需同空间、连续时间、素材与状态兼容，且目标模型支持内部切镜；
-  必须列出内部镜号与切点时间
-- 拆分一个镜头：仅当超出模型单条上限、多人对话、复杂走位、素材冲突或已有失败证据
-- 禁止未经设计的截断（词句被砍断、动作接不上、切在运动峰值）
-- 提交帧数按本场模型的规则算，只约束单元总帧数，不要求内部切点各自合规
+1. acting-{{v}}.md               表演主稿
+2. storyboard-{{v}}.md           分镜（空间与轴线 / 镜头表 / 安全覆盖 / 待补）
+3. continuity-ledger-{{v}}.json  连续性台账（随分镜确认）
+4. units-{{v}}.md                生成单元（固定列）
 
-声音分层（每单元四类，字段与取值固定）：
-- 人物对白：无 ｜ 有（谁 / 台词 / 估算时长）
-- 背景人声：无 ｜ 有（内容或「不可辨群声」）
-- 环境音与音效：无 ｜ 有（列举）
-- 配乐：无 ｜ 有（用途）
+表演主稿规则：
+- 只写可拍信号：目标、接收、手上、视线、重心、嘴、结束状态
+- 不写内心散文，不写潜台词分析
+- 对白逐字，不改标点、不加口头禅
+- 剧本没有的目标、原因、关系，一律不补；遇到就停下来问作者
 
-素材：reference-map 必须写清每项素材的来源、用途与采用依据；有绑定图却要排除的，写明理由。
+分镜规则：
+- 空间与轴线用英文关键词（机位侧、人物画左/画右、主光方向），09 会逐字引用
+- 镜头记录固定字段：以 ### Shot SC01-S010 起头，每行 - 字段: 值
+- 全片不跨轴；换轴必须在画面内重建，并写明依据
+- 至少一镜 Safety
+- 镜头数由节拍决定，不设固定镜数
 
-边界：只做本阶段，不自行确认，不调用生成接口，不写提示词。
-完成后只汇报：三个文件的路径与版本、单元清单（单元 / 内部镜号 / 时长 / 帧数）、需要导演拍板的点（≤3 条）。
+台账规则：
+- 人物、道具、地点、轴线、视线、每镜状态
+- 只登记人对人的视线；看向物件的写进镜头表
+- 镜头 ID 与时长必须与分镜一致
+
+单元规则：
+- 固定列：单元 | 内部镜号 | 切点(秒) | 帧数 | 时长(秒) | 身份图 | 场景图 | 音色 | 对白 | chainFrom | 风险顺序
+- 帧数 17n+5，且在 124–362 之间；时长 = 帧数 / 24
+- 低于 124 帧的镜头必须就近合并；合并要同空间、连续时间、素材兼容
+- 切点写在单元内部换机位的时间点；单镜单元写 —
+- 图与音色写资产 ID（如 C01-A、C06、L02-A、C01-V），不写文件路径
+- 对白写「无」或「有（说话人）」
+- chainFrom 默认 null
+- 风险顺序：手部、楼梯、双人台词优先，用 1、2、3 标
+
+边界：
+- 不写 H3 提示词（那是 09）
+- 不登记、不确认、不调用生成接口
+- 不把待补的空间事实写成已确定
+
+完成后汇报：
+- 四件路径与版本
+- 单元数与总帧数
+- 风险顺序前三条
+- 需要作者拍板的点（≤3 条），没有就写「无」
 """
 
 
 def _prompt_09():
-    return """你是本项目执行 Agent。读项目内 .agents/skills 下的 ai-film-router，只执行 09 视频提示词；加载 minimax-h3-video-prompts。
+    return """你是本项目执行 Agent。只执行 09 视频提示词；加载 minimax-h3-video-prompts。
 
-再按需加载（都在项目内）：
-- .agents/skills-upstream/minimax-h3-prompt-writing → H3 官方六段式结构与段序
-- 00-项目管理/LOCAL-FACTS.md → 帧数规则、声音四类、shotcall-units 块
+再按需加载：
+- .agents/skills-upstream/minimax-h3-prompt-writing   官方六段式
+- 00-项目管理/LOCAL-FACTS.md                          帧数、声音四类、shotcall-units 块
 
 项目根：{{PROJECT}}
 场次：{{SCOPE}}
 输入（必须都已确认）：
 {{INPUTS}}
 
-其中属于 08 的三份文件必须同版本：shot-plan（含生成单元定义）、scene-space-map、reference-map。
-缺任何一份就停下来报告，不要凭主文档猜空间或素材。
+其中属于 08 的四份必须齐全：acting、storyboard、continuity-ledger、units。
+缺任何一份就停下来报告，不要凭主稿猜单元或切点。
 
-这是一次**受约束的编译**，不是重新创作：
-- 单元数、单元 id、内部镜号、时长、帧数，必须与 shot-plan 的「生成单元定义」完全一致
-- 不得重排切点、不得改台词、不得改时长、不得增减单元
+这是一次受约束的编译，不是重新创作：
+- 单元数、单元 id、内部镜号、切点、时长、帧数，全部照抄 units 文件
+- 不得重排切点、不得改台词、不得增减单元
 - 单元内部有切点的，按时间轴在正文里写清切点时刻与切后内容
-- 声音按 shot-plan 的四类声明表达；不得新增未声明的人声或音效
-- 参考素材按 reference-map 的编号与顺序写 <Picture n> / <Audio n>；只用已经授权的素材
-- 机位侧与人物画左/画右，必须逐字使用空间图那张表的英文关键词（如 inner-wall side、Chen on the left of frame），不得改写或意译；参考图不提供成片机位
-- chainFrom 默认 null；只有 shot-plan 明确要求接续时才填
+- 声音按 08 声明的四类表达；不得新增未声明的人声或音效
+- 参考素材按 storyboard 与 units 写明的资产职责使用；图片按 <Picture n> 顺序
+- 机位侧与人物画左/画右，逐字使用 storyboard 空间表的英文关键词
+- chainFrom 照抄 units，默认 null
 - 帧数不合规或不一致时停下来报告，不要自行调整
 
-产出：09-镜头与视频提示词/视频提示词/{{SCOPE}}/minimax-h3-{{v}}.md
-文件末尾必须有 ```shotcall-units JSON 块（单元 id、时长、镜号、参考图、音色、接续）；生成台靠它读单元，缺了就读不到。
+产出两份，放在 09-镜头与视频提示词/视频提示词/{{SCOPE}}/：
+1. minimax-h3-{{v}}.md
+2. minimax-h3-{{v}}.zh.md      中文审核稿
 
-同时另写一份**中文审核稿**，文件名 = 主文件把 `.md` 换成 `.zh.md`：
-`{{SCOPE}}/minimax-h3-{{v}}.zh.md`
-- 逐单元写（U001、U002…），不用 `###` 标题
-- 每个单元写清：这一镜画面怎么演（动作与节拍）、谁说什么台词、声音里有什么、参考图各自承担什么
-- 只做翻译与复述，不得新增或改动内容；与英文正文冲突时以英文正文为准
-- 导演台会把这两个文件当成一个组合：审核一次、确认一次，两个一起生效
+数据块（禁止手写）：
+运行（工作台仓库内）
+  python3 Shotcall/tools/units_block.py 08-镜头规划/{{SCOPE}}/units-{{v}}.md
+把输出原样贴到提示词文件末尾（shotcall-units 数据块）。
+数据块与 units 文件必须逐项一致；不一致时以 units 文件为准，停下来报告。
 
 编译后自检并写进文件末尾：
-- 自动可查：单元数 / id / 镜号 / 时长 / 帧数与规划一致；参考图文件存在
-- 必须实读：素材里是谁、几个人、处于什么动作阶段；声音声明与画面是否矛盾（如嘴部静止却安排人声）
+- 自动可查：单元数 / 镜号 / 时长 / 帧数与 units 一致；参考图文件存在
+- 必须实读：素材里是谁、几个人、处于什么动作阶段；声音与画面是否矛盾
 
 边界：只做本阶段，不自行确认，不调用生成接口。
-完成后只汇报：文件路径与版本、单元清单（时长/帧数）、编译中发现的冲突（如有）。
+完成后汇报：两个文件的路径与版本、单元清单（时长/帧数）、编译中发现的冲突（如有）。
 """
 
 
@@ -180,17 +199,20 @@ STEPS = [
          pattern=r"^07-图像资产/assets-v(\d{3})(?:-\d+)?\.md$",
          output="07-图像资产/assets-{v}.md", deps=["05"],
          prompt=_prompt("07", "Lira 图像资产", "film-lira-assets", ["05 已确认版；production-breakdown；02"], "07-图像资产/assets-vNNN.md", "全项目")),
-    dict(key="08", no="08", stage="08", name="镜头规划", skill="film-cinedance",
-         kind="08 镜头规划", scope="{scene}",
-         pattern=r"^08-镜头规划/(N\d{3})/shot-plan-v(\d{3})(?:-\d+)?\.md$",
-         output="08-镜头规划/{scene}/shot-plan-{v}.md", deps=["05", "07"],
+    dict(key="08", no="08", stage="08", name="镜头规划", skill="ai-acting-system",
+         kind="08 表演主稿", scope="{scene}",
+         pattern=r"^08-镜头规划/(N\d{3})/acting-v(\d{3})(?:-\d+)?\.md$",
+         output="08-镜头规划/{scene}/acting-{v}.md", deps=["05", "07"],
          extra=[
-             dict(label="空间图", kind="08 空间图",
-                  pattern=r"^08-镜头规划/(N\d{3})/scene-space-map-v(\d{3})(?:-\d+)?\.md$",
-                  output="08-镜头规划/{scene}/scene-space-map-{v}.md"),
-             dict(label="参考图映射", kind="08 参考图映射",
-                  pattern=r"^08-镜头规划/(N\d{3})/reference-map-v(\d{3})(?:-\d+)?\.md$",
-                  output="08-镜头规划/{scene}/reference-map-{v}.md"),
+             dict(label="分镜", kind="08 分镜",
+                  pattern=r"^08-镜头规划/(N\d{3})/storyboard-v(\d{3})(?:-\d+)?\.md$",
+                  output="08-镜头规划/{scene}/storyboard-{v}.md"),
+             dict(label="连续性台账", kind="08 连续性台账", companion_of="分镜",
+                  pattern=r"^08-镜头规划/(N\d{3})/continuity-ledger-v(\d{3})(?:-\d+)?\.json$",
+                  output="08-镜头规划/{scene}/continuity-ledger-{v}.json"),
+             dict(label="生成单元", kind="08 生成单元",
+                  pattern=r"^08-镜头规划/(N\d{3})/units-v(\d{3})(?:-\d+)?\.md$",
+                  output="08-镜头规划/{scene}/units-{v}.md"),
          ],
          prompt=_prompt_08()),
     dict(key="09", no="09", stage="09", name="视频提示词", skill="minimax-h3-video-prompts",
@@ -493,21 +515,21 @@ def _inputs(project: Path, step, scene=None, episode=None):
             a = _latest(project, dep, scene if dep["scope"] == "{scene}" else None, episode=dep_ep)
             if a:
                 out.append(a["path"])
-                # 同版本组的附带产出一起带上：例如 08 的 shot-plan + 空间图 + 参考图映射
-                ver = _ver(a["path"])
+                # 08 的附带产出：各自编号，取同场最新（优先已确认版）
                 for x in (dep.get("extra") or []):
+                    best = None
                     for it in _all(project):
                         pth = it.get("path") or ""
                         m = re.search(x["pattern"], pth)
                         if not m:
                             continue
-                        try:
-                            if int(m.group(2)) != ver:
-                                continue
-                        except Exception:
+                        if dep["scope"] == "{scene}" and m.group(1) != scene:
                             continue
-                        if pth not in out:
-                            out.append(pth)
+                        score = (_ver(pth), 1 if it.get("status") == "已确认-当前" else 0)
+                        if best is None or score > best[0]:
+                            best = (score, pth)
+                    if best and best[1] not in out:
+                        out.append(best[1])
     # 额外输入：同场某类文件的最新一版（如 09b 要读生成单元规划）
     for spec in step.get("extra_inputs") or []:
         pat = spec["pattern"]
@@ -699,7 +721,7 @@ def _headings(txt: str):
     统一按"秒"取整，与数据块里的整数 duration 比较。
     """
     out = {}
-    for m in re.finditer(r"^### (U\d{3}(?:-[A-Z])?)｜(\d+(?:\.\d+)?)秒｜([^｜\n]+)(?:｜[^\n]*)?",
+    for m in re.finditer(r"^### (U\d{1,3}(?:-[A-Z])?)｜(\d+(?:\.\d+)?)秒｜([^｜\n]+)(?:｜[^\n]*)?",
                          txt, re.M):
         out[m.group(1)] = (float(m.group(2)), m.group(3).strip())
     return out
@@ -740,7 +762,7 @@ def validate_prompt_file(project: Path, rel: str, scene: str) -> list:
         return [err]
     space = space_table(project, scene)
     bodies = {}
-    for bm in re.finditer(r"^### (U\d{3}(?:-[A-Z])?)[^\n]*\n(.*?)(?=^### |\Z)", txt, re.S | re.M):
+    for bm in re.finditer(r"^### (U\d{1,3}(?:-[A-Z])?)[^\n]*\n(.*?)(?=^### |\Z)", txt, re.S | re.M):
         bodies[bm.group(1)] = bm.group(2)
     heads = _headings(txt)
     problems = []
@@ -759,7 +781,18 @@ def validate_prompt_file(project: Path, rel: str, scene: str) -> list:
                 ok_dur = False
             if not ok_dur:
                 problems.append(f"{uid}: duration={u.get('duration')} 与标题 {h[0]} 秒不一致")
-            if [str(x) for x in (u.get("shotIds") or [])] != [h[1]]:
+            def _short(tokens):
+                """SC01-S010 / S010 / SH001 都归一成 S010。"""
+                out = []
+                for s in tokens:
+                    m2 = re.search(r"S(\d{3})", s or "")
+                    if m2:
+                        out.append("S" + m2.group(1))
+                return out
+
+            want_ids = _short([str(x) for x in (u.get("shotIds") or [])])
+            head_ids = _short(re.findall(r"[A-Z]{1,2}\d*-?S\d{3}|S\d{3}", h[1] or ""))
+            if want_ids != head_ids:
                 problems.append(f"{uid}: shotIds={u.get('shotIds')} 与标题镜号 {h[1]} 不一致")
         for key in ("referenceImages", "referenceAudios"):
             for pth in u.get(key) or []:
@@ -809,6 +842,18 @@ def validate_prompt_file(project: Path, rel: str, scene: str) -> list:
                      and _ver(a.get("path", "")) > from_ver]
             if newer:
                 problems.append(f"{label} 指向旧版本 {path.split('/')[-1]}（存在更新版 {newer[0].split('/')[-1]}）")
+
+    # 数据块必须能由 08 的 units 文件重新生成（唯一事实源）
+    if su and (project / su).is_file():
+        try:
+            import unitslib as _ul
+            built = _ul.build_block(project, project / su, None)
+            want = _ul.normalize({"schemaVersion": built.get("schemaVersion", 1), "units": built["units"]})
+            have = _ul.normalize({"schemaVersion": 1, "units": units})
+            if want != have:
+                problems.append("shotcall-units 数据块与 08 的 units 文件不一致；请用 tools/units_block.py 重新生成")
+        except Exception as e:
+            problems.append(f"无法用 units 文件重建数据块：{str(e)[:80]}")
     return problems
 
 
@@ -909,8 +954,22 @@ def register(project: Path, step_key: str, scene: str = "N001", path: str = None
     for d in deps:
         args += ["--depends-on", d]
     out = _run_guard(project, args)
-    # 中文审核稿：作为配套件一起登记，确认主文件时一起确认
     companion = None
+    # 08 分镜 → 连带登记连续性台账（台账随分镜确认）
+    if step.get("key") == "08":
+        mboard = re.search(r"storyboard-v(\d{3})", rel)
+        if mboard:
+            ledger = f"08-镜头规划/{scene}/continuity-ledger-v{mboard.group(1)}.json"
+            if (project / ledger).is_file():
+                try:
+                    _run_guard(project, ["register-draft", "--project", str(project),
+                                         "--kind", "08 连续性台账", "--scope", scope, "--path", ledger]
+                               + sum([["--depends-on", d] for d in deps], []))
+                    companion = ledger
+                except Exception:
+                    pass
+
+    # 中文审核稿：作为配套件一起登记，确认主文件时一起确认
     if step.get("key") == "09" and rel.endswith(".md") and ".zh.md" not in rel:
         zh = rel[:-3] + ".zh.md"
         if (project / zh).is_file():
@@ -1004,6 +1063,20 @@ def confirm_path(project: Path, path: str):
         args += ["--model", rec["model"]]
     out = _run_guard(project, args)
     companion = None
+    # 分镜 → 连带确认连续性台账
+    mboard = re.search(r"storyboard-v(\d{3})", rel)
+    if mboard:
+        ledger = f"08-镜头规划/{rec.get('scope', '')}/continuity-ledger-v{mboard.group(1)}.json"
+        lrec = next((a for a in (reg.get("artifacts") or []) if a.get("path") == ledger), None)
+        if lrec:
+            try:
+                _run_guard(project, ["confirm", "--project", str(project),
+                                     "--kind", lrec.get("kind", ""), "--scope", lrec.get("scope", ""),
+                                     "--path", ledger])
+                companion = ledger
+            except Exception:
+                companion = None
+    # 提示词 → 连带确认中文审核稿
     if rel.endswith(".md") and ".zh.md" not in rel:
         zh = rel[:-3] + ".zh.md"
         zrec = next((a for a in (reg.get("artifacts") or []) if a.get("path") == zh), None)
@@ -1014,7 +1087,7 @@ def confirm_path(project: Path, path: str):
                                      "--path", zh])
                 companion = zh
             except Exception:
-                companion = None
+                pass
     return {"ok": True, "path": rel, "output": out,
             "kind": rec.get("kind"), "scope": rec.get("scope"), "companion": companion}
 

@@ -333,6 +333,18 @@ def _generation_gate(scene: str, units: list, rel: str) -> dict:
         st_map = _artifact_status(PROJECT)
         if st_map.get(plan_rel) != "已确认-当前":
             missing.append(f"镜头规划未确认：{plan_rel}")
+        # 08 四件（表演/分镜/台账/单元）都必须是当前确认版
+        try:
+            reg = artifacts.load_registry(PROJECT)
+            for kind in ("08 表演主稿", "08 分镜", "08 连续性台账", "08 生成单元"):
+                rec = next((a for a in (reg.get("artifacts") or [])
+                            if a.get("kind") == kind and a.get("scope") == scene), None)
+                if not rec:
+                    missing.append(f"缺少 08 成果：{kind}")
+                elif rec.get("status") != "已确认-当前":
+                    missing.append(f"{kind} 未确认：{rec.get('path')}")
+        except Exception:
+            pass
     else:
         # 旧提示词没有 sourceShotPlan：退回逐镜审批检查（兼容历史文件）
         for item in units:

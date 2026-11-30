@@ -264,7 +264,7 @@ def _zh_from_companion(project_scene_dir, prompt_file):
     except Exception:
         return {}, False
     out = {}
-    for m in re.finditer(r"\*\*(U\d{3})[^\n]*\n(.*?)(?=\n\*\*U|\n## |\Z)", txt, re.S):
+    for m in re.finditer(r"\*\*(U\d{1,3})[^\n]*\n(.*?)(?=\n\*\*U|\n## |\Z)", txt, re.S):
         out[m.group(1)] = m.group(2).strip()
     stale = zh_file.stat().st_mtime < prompt_file.stat().st_mtime
     return out, stale
@@ -375,7 +375,7 @@ def parse_units(project: Path, scene: str) -> list:
     txt = f.read_text(encoding="utf-8")
     out = []
     # 标题格式允许小数秒与附加列，例如：### U001｜8.00秒｜SH001｜192帧
-    for m in re.finditer(r"^### (U\d{3}(?:-[A-Z])?)｜(\d+(?:\.\d+)?)秒｜([^｜\n]+)(?:｜[^\n]*)?\n(.*?)(?=^### |\Z)",
+    for m in re.finditer(r"^### (U\d{1,3}(?:-[A-Z])?)｜(\d+(?:\.\d+)?)秒｜([^｜\n]+)(?:｜[^\n]*)?\n(.*?)(?=^### |\Z)",
                          txt, re.S | re.M):
         body = m.group(4)
         pm = re.search(r"```text\n(.*?)```", body, re.S)
