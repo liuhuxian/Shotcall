@@ -73,7 +73,7 @@ def sync(project: Path) -> dict:
             prev = {}
     skills = prev.get("skills", {})
     for skill, info in man.get("skills", {}).items():
-        skills[skill] = {"source": info.get("source", {}), "files": len(info.get("files", {}))}
+        skills[skill] = {"source": info.get("source", {}), "fileCount": len(info.get("files", {}))}
     lock.write_text(json.dumps({"version": 1, "bundle": str(BUNDLE.name), "skills": skills},
                                ensure_ascii=False, indent=1), encoding="utf-8")
     return {"copied": copied, "keptLocal": kept, "lock": str(lock)}
