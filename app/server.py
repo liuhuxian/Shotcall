@@ -1883,6 +1883,15 @@ class Handler(BaseHTTPRequestHandler):
                 sc["approval"] = approvals.state(PROJECT, "scene", f"scene:{sc['id']}")
             self._send(200, json.dumps(d, ensure_ascii=False).encode("utf-8"),
                        "application/json; charset=utf-8")
+        elif path == "/api/asset-needs":
+            try:
+                import assetneeds
+                self._send(200, json.dumps({"scenes": assetneeds.merged(PROJECT)},
+                                           ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            except Exception as e:
+                self._send(500, json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
         elif path == "/api/skills/status":
             import skillsync
             self._send(200, json.dumps(skillsync.status(PROJECT), ensure_ascii=False).encode("utf-8"),
@@ -3094,6 +3103,38 @@ class Handler(BaseHTTPRequestHandler):
                 import traceback as _tb
                 _tb.print_exc()
                 self._send(400, json.dumps({"error": str(e)}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            return
+        if path == "/api/asset-needs/decision":
+            try:
+                import assetneeds
+                body = self._json_body()
+                scene = str(body.get("scene") or "N001")
+                nid = str(body.get("id") or "")
+                decision = str(body.get("decision") or "")
+                if decision not in ("accept", "reject", "revise", "reset"):
+                    raise ValueError("decision 只能是 accept / reject / revise / reset")
+                rec = assetneeds.decide(PROJECT, scene, nid,
+                                        "" if decision == "reset" else decision,
+                                        str(body.get("reason") or ""),
+                                        body.get("assets"))
+                self._send(200, json.dumps({"ok": True, "record": rec}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            except Exception as e:
+                self._send(400, json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            return
+        if path == "/api/asset-needs/check":
+            try:
+                import assetneeds
+                body = self._json_body()
+                rec = assetneeds.toggle_check(PROJECT, str(body.get("scene") or "N001"),
+                                              str(body.get("id") or ""), str(body.get("item") or ""),
+                                              bool(body.get("done")))
+                self._send(200, json.dumps({"ok": True, "record": rec}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            except Exception as e:
+                self._send(400, json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode("utf-8"),
                            "application/json; charset=utf-8")
             return
         if path == "/api/skills/sync":
