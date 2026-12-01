@@ -80,6 +80,39 @@ def material_map(project: Path, scene: str) -> dict:
     return out
 
 
+def unit_refs(project: Path, scene: str) -> dict:
+    """units 表：镜头 -> [参考图路径]（读资产 ID，经绑定表解析）。"""
+    import assetsdb
+    d = project / PLAN_DIR / scene
+    f = next(iter(sorted(d.glob("units-v*.md"))), None) if d.is_dir() else None
+    out = {}
+    if not f:
+        return out
+    try:
+        bind = assetsdb.parse_bindings(project)
+    except Exception:
+        bind = {}
+    for m in re.finditer(r"^\|\s*(U\d{1,3})\s*\|([^\n]*)$", f.read_text(encoding="utf-8"), re.M):
+        cells = [c.strip() for c in m.group(2).split("|")]
+        if len(cells) < 6:
+            continue
+        shots = re.findall(r"SC\d{2}-S\d{3}", cells[0])
+        imgs, aids = [], []
+        for col in (cells[4], cells[5] if len(cells) > 5 else ""):
+            if not col or "待补" in col:
+                continue
+            for aid in re.split(r"[、，,;；\s]+", col):
+                rec = bind.get(aid) or bind.get(aid.split("／")[0]) or {}
+                img = (rec.get("image") or "").strip()
+                if img and img not in imgs:
+                    imgs.append(img)
+                if aid and aid not in aids:
+                    aids.append(aid)
+        for sid in shots:
+            out[sid] = {"images": imgs, "assets": aids}
+    return out
+
+
 def _unit_map(project: Path, scene: str) -> dict:
     """units 表：镜头 -> 单元。"""
     d = project / PLAN_DIR / scene

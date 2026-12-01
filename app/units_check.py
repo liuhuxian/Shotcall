@@ -90,7 +90,7 @@ def main() -> int:
 
     import assetsdb
 
-    ok, bad = [], []
+    ok, bad, warn = [], [], []
 
     def chk(name, cond, detail=""):
         (ok if cond else bad).append(name + (f"  ← {detail}" if not cond and detail else ""))
@@ -136,8 +136,14 @@ def main() -> int:
             chk(f"{uid} 切点递增", cuts == sorted(cuts))
             chk(f"{uid} 切点小于时长", all(c < frames / FPS for c in cuts), cuts)
 
-        # 素材
-        for aid in split_ids(cell(r, "身份图")) + split_ids(cell(r, "场景图")):
+        # 素材：待补只提醒，不拦
+        for col in ("身份图", "场景图"):
+            raw = cell(r, col)
+            if "待补" in raw:
+                warn.append(f"{uid} {col} 待补：{raw.strip()}")
+                continue
+        for aid in ([] if "待补" in cell(r, "身份图") else split_ids(cell(r, "身份图"))) + \
+                   ([] if "待补" in cell(r, "场景图") else split_ids(cell(r, "场景图"))):
             rec = bindings.get(aid) or bindings.get(aid.split("／")[0]) or {}
             img = (rec.get("image") or "").strip()
             chk(f"{uid} 资产 {aid} 有绑定图", bool(img) and (project / img).is_file(), img or "无")
@@ -172,9 +178,11 @@ def main() -> int:
         abs(total_frames / FPS - board_total) <= 2.0,
         f"{total_frames/FPS:.2f}s vs {board_total:.2f}s")
 
-    print(f"通过 {len(ok)} · 失败 {len(bad)}")
+    print(f"通过 {len(ok)} · 失败 {len(bad)} · 提醒 {len(warn)}")
     for x in bad:
         print("  ✗", x)
+    for x in warn:
+        print("  ! ", x)
     return 1 if bad else 0
 
 

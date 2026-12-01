@@ -2878,6 +2878,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not ids:
                     raise ValueError("没有指定任务")
                 res = vjobs.cancel_jobs(ids)
+                if rejected:
+                    res["rejected"] = rejected
                 self._send(200, json.dumps(res, ensure_ascii=False).encode("utf-8"),
                            "application/json; charset=utf-8")
             except Exception as e:
@@ -2950,6 +2952,23 @@ class Handler(BaseHTTPRequestHandler):
                                      "。请把上一单元一起提交，或先生成它")
                 src = units[0]["unit"]["source"]
                 rel = f"{vjobs.VP_DIR}/{scene}/{src}"
+                # 待补素材的单元：只拦这一条，其余照跑
+                rejected = []
+                try:
+                    ublk, _ = vjobs.shots_block((PROJECT / rel).read_text(encoding="utf-8"))
+                    pend = {x.get("id"): x.get("pendingAssets") for x in ublk if x.get("pendingAssets")}
+                    for it in list(units):
+                        uid = it["unit"]["id"]
+                        if uid in pend:
+                            rejected.append({"unit": uid, "pending": pend[uid]})
+                            units.remove(it)
+                    if not units:
+                        raise ValueError("选中的单元全部有素材待补：" +
+                                         "、".join(x["unit"] for x in rejected))
+                except ValueError:
+                    raise
+                except Exception:
+                    pass
                 gate = _generation_gate(scene, units, rel)
                 if not gate["ok"]:
                     raise ValueError("生成门禁未通过：" + "；".join(gate["missing"]))

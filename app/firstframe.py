@@ -101,10 +101,19 @@ def shots_payload(project: Path, scene: str):
     acc = accepted_map(project)
     out = []
     mmap = scenes.material_map(project, scene)
+    urefs = scenes.unit_refs(project, scene)
     for sh in scenes.shot_details(project, scene):
         ids, refs = [], []
         raw = sh.get("assets") or ""
         for aid in ASSET_ID.findall(raw):
+            if aid not in ids:
+                ids.append(aid)
+        # v2：参考图来自 units 表（资产 ID → 绑定表），比正文里的连续依赖更可靠
+        urec = urefs.get(sh["id"]) or {}
+        for img in urec.get("images") or []:
+            if img not in [r["file"] for r in refs]:
+                refs.append({"asset": "", "file": img, "version": ""})
+        for aid in urec.get("assets") or []:
             if aid not in ids:
                 ids.append(aid)
         # 08 规划用 R## 编号引用素材，翻译回资产 ID 与图片路径

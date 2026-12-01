@@ -33,7 +33,7 @@ def main():
     s08 = next(x for x in data['steps'] if x['key'] == '08')
     check("08 依赖剧本与资产", any("剧本" in x or "图像资产" in x
           for x in (s08.get('inputs') or [])), s08.get('inputs'))
-    check("08 一次产出 4 件（表演/分镜/台账/单元）", len(s08.get("outputs") or []) == 4,
+    check("08 一次产出 5 件（表演/分镜/台账/单元/素材需求）", len(s08.get("outputs") or []) == 5,
           [o.get("label") for o in s08.get("outputs") or []])
     check("09 只产出提示词", len(s09.get("outputs") or []) == 1,
           [o.get("label") for o in s09.get("outputs") or []])

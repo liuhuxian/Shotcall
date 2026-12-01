@@ -60,6 +60,13 @@ def cell(row: dict, name: str) -> str:
     return ""
 
 
+PENDING = "待补"
+
+
+def is_pending(text: str) -> bool:
+    return PENDING in (text or "")
+
+
 def split_ids(cell_text: str) -> list:
     return [x.strip() for x in re.split(r"[、，,;；+\s]+", cell_text or "") if x.strip() and x.strip() not in ("—", "-", "无")]
 
@@ -109,11 +116,13 @@ def role_of(aid: str) -> str:
 
 
 def find_storyboard(scene_dir: Path, explicit: str = None):
+    """只在同目录找 storyboard；跨目录时用 --storyboard 显式指定。
+
+    不做 rglob：units 文件若在临时目录，上级可能是根目录，会扫全盘。
+    """
     if explicit:
         return Path(explicit).resolve()
-    hits = sorted(scene_dir.glob("storyboard-v*.md")) or sorted(scene_dir.parent.glob("storyboard-v*.md"))
-    if not hits:                       # 测试目录里可能叫 06-shot-list.md
-        hits = sorted(scene_dir.parent.rglob("0*-shot-list.md"))
+    hits = sorted(scene_dir.glob("storyboard-v*.md"))
     return hits[0] if hits else None
 
 
@@ -162,13 +171,19 @@ def build_block(project: Path, md_path: Path, storyboard_hint: str = None) -> di
         if m and abs(float(m.group()) - duration) > 0.01:
             errors.append(f"{uid}: 表里时长 {m.group()} 与帧数算出的 {duration:.3f} 不一致")
 
-        images, roles = [], []
-        for aid in split_ids(cell(r, "身份图")) + split_ids(cell(r, "场景图")):
-            img = resolve_image(project, aid, bindings)
-            if img in images:
+        images, roles, pending = [], [], []
+        for slot, col in (("identity", "身份图"), ("scene", "场景图")):
+            raw = cell(r, col)
+            if is_pending(raw):
+                pending.append({"slot": slot, "label": raw.strip()})
                 continue
-            images.append(img)
-            roles.append({"index": len(images), "label": aid, "assetId": aid.replace("／", "--"), "role": role_of(aid)})
+            for aid in split_ids(raw):
+                img = resolve_image(project, aid, bindings)
+                if img in images:
+                    continue
+                images.append(img)
+                roles.append({"index": len(images), "label": aid,
+                              "assetId": aid.replace("／", "--"), "role": role_of(aid)})
 
         audios, aroles = [], []
         for aid in split_ids(cell(r, "音色")):
@@ -186,6 +201,7 @@ def build_block(project: Path, md_path: Path, storyboard_hint: str = None) -> di
             "promptStatus": "compiled",
             "aspectRatio": "16:9",
             "referenceImages": images,
+            "pendingAssets": pending,
             "referenceImageRoles": roles,
             "referenceAudios": audios,
             "referenceAudioRoles": aroles,

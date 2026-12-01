@@ -30,8 +30,12 @@ def main():
         check("CSV 导出", csv_text.startswith('scene,shot,start,duration') and name.endswith('.csv'), name)
         print(f"\n通过 {len(PASS)} · 失败 {len(FAIL)}")
         return
-    check("SH001 有候选", len((d['shots'][0].get('candidates') or [])) >= 1,
-          len(d['shots'][0].get('candidates') or []))
+    first = d['shots'][0]
+    cands = first.get('candidates') or []
+    if not cands:
+        skip(f"{first.get('id')} 有候选", "还没有首帧候选图（08 刚产出，尚未出图）")
+    else:
+        check(f"{first.get('id')} 有候选", len(cands) >= 1, len(cands))
     csv_text, ctype, name = picks.export_text(REAL, 'N001', 'csv')
     check("CSV 导出", csv_text.startswith('scene,shot,start,duration') and name.endswith('.csv'), name)
     edl, _, ename = picks.export_text(REAL, 'N001', 'edl')

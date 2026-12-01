@@ -68,6 +68,7 @@ def _prompt_08():
 2. storyboard-{{v}}.md           分镜（空间与轴线 / 镜头表 / 安全覆盖 / 待补）
 3. continuity-ledger-{{v}}.json  连续性台账（随分镜确认）
 4. units-{{v}}.md                生成单元（固定列）
+5. asset-needs-{{v}}.md          素材需求（没有缺口也要出，写「无」）
 
 表演主稿规则：
 - 只写可拍信号：目标、接收、手上、视线、重心、嘴、结束状态
@@ -96,6 +97,12 @@ def _prompt_08():
 - 对白写「无」或「有（说话人）」
 - chainFrom 默认 null
 - 风险顺序：手部、楼梯、双人台词优先，用 1、2、3 标
+
+素材需求规则：
+- 遇到任何剧本或资产缺口，必须另出 asset-needs-{{v}}.md，不得只在正文写「待补」
+- 固定列：编号 | 类型（场景/人物/道具/音色）| 用途（镜号/单元）| 现状 | 缺什么 | 建议做法 | 是否阻塞
+- units 表里缺素材的单元，场景图或身份图写「待补（编号 名称）」，不要用现有图顶替
+- 没有缺口写「无」，文件仍然要出
 
 边界：
 - 不写 H3 提示词（那是 09）
@@ -130,6 +137,7 @@ def _prompt_09():
 - 不得重排切点、不得改台词、不得增减单元
 - 单元内部有切点的，按时间轴在正文里写清切点时刻与切后内容
 - 声音按 08 声明的四类表达；不得新增未声明的人声或音效
+- units 里写「待补」的素材，照抄为待补，不得替换成现有图或自行编造
 - 参考素材按 storyboard 与 units 写明的资产职责使用；图片按 <Picture n> 顺序
 - 机位侧与人物画左/画右，逐字使用 storyboard 空间表的英文关键词
 - chainFrom 照抄 units，默认 null
@@ -211,6 +219,9 @@ STEPS = [
              dict(label="生成单元", kind="08 生成单元",
                   pattern=r"^08-镜头规划/(N\d{3})/units-v(\d{3})(?:-\d+)?\.md$",
                   output="08-镜头规划/{scene}/units-{v}.md"),
+             dict(label="素材需求", kind="08 素材需求",
+                  pattern=r"^08-镜头规划/(N\d{3})/asset-needs-v(\d{3})(?:-\d+)?\.md$",
+                  output="08-镜头规划/{scene}/asset-needs-{v}.md"),
          ],
          prompt=_prompt_08()),
     dict(key="09", no="09", stage="09", name="视频提示词", skill="minimax-h3-video-prompts",
