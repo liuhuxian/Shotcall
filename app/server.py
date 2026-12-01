@@ -3095,6 +3095,14 @@ class Handler(BaseHTTPRequestHandler):
                 if not _inside(PROJECT, f) or not f.is_file() or f.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
                     raise ValueError("候选图不在项目内或格式不对")
                 ad = assetsdb.adopt_image(PROJECT, asset_id, rel)
+                if ad.get("unchanged"):
+                    # 同一张图重复绑定：不写采用记录、不生成新快照
+                    self._send(200, json.dumps({"ok": True, "unchanged": True,
+                                                "bindingFile": None, "assetDoc": None,
+                                                "version": ad.get("version")},
+                                               ensure_ascii=False).encode("utf-8"),
+                               "application/json; charset=utf-8")
+                    return
                 reg = {}
                 try:
                     reg = flow.register(PROJECT, "07", "N001", path=ad["assetDoc"])
