@@ -24,14 +24,23 @@ FORMAT = "MiniMax H3"
 
 
 def parse_table(md: str) -> tuple[dict, list]:
-    """返回 (header_map, rows)；header_map 是 列名 -> 列序号。"""
+    """返回 (header_map, rows)；只取第一张单元表。
+
+    正文后面可能还有“帧级分镜”表（单元/镜号/帧范围…），不能再被当成单元行。
+    """
     lines = [l for l in md.splitlines() if l.strip().startswith("|")]
     header = None
+    rest = []
     for i, line in enumerate(lines):
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if "单元" in cells and ("帧数" in cells or "内部镜号" in cells):
+        if "单元" in cells and "内部镜号" in cells and "帧数" in cells:
             header = {c: j for j, c in enumerate(cells)}
-            rest = lines[i + 1:]
+            for l2 in lines[i + 1:]:
+                c2 = [c.strip() for c in l2.strip().strip("|").split("|")]
+                if c2 and re.fullmatch(r"U\d{1,3}", c2[0] or ""):
+                    rest.append(l2)
+                elif rest:
+                    break
             break
     if header is None:
         raise SystemExit("找不到单元表头（需要包含「单元」和「帧数/内部镜号」的表格）")
@@ -174,19 +183,30 @@ def build_block(project: Path, md_path: Path, storyboard_hint: str = None) -> di
         images, roles, pending = [], [], []
         for slot, col in (("identity", "身份图"), ("scene", "场景图")):
             raw = cell(r, col)
-            if is_pending(raw):
-                pending.append({"slot": slot, "label": raw.strip()})
-                continue
-            for aid in split_ids(raw):
-                img = resolve_image(project, aid, bindings)
-                if img in images:
+            for seg in re.split(r"[；;]", raw or ""):
+                seg = seg.strip()
+                if not seg or seg in ("无", "—", "-"):
                     continue
-                images.append(img)
-                roles.append({"index": len(images), "label": aid,
-                              "assetId": aid.replace("／", "--"), "role": role_of(aid)})
+                if is_pending(seg):
+                    pending.append({"slot": slot, "label": seg})
+                    continue
+                for aid in split_ids(seg):
+                    img = resolve_image(project, aid, bindings)
+                    if img in images:
+                        continue
+                    images.append(img)
+                    roles.append({"index": len(images), "label": aid,
+                                  "assetId": aid.replace("／", "--"), "role": role_of(aid)})
 
         audios, aroles = [], []
-        for aid in split_ids(cell(r, "音色")):
+        for seg in re.split(r"[；;]", cell(r, "音色") or ""):
+            seg = seg.strip()
+            if not seg or seg in ("无", "—", "-"):
+                continue
+            if is_pending(seg):
+                pending.append({"slot": "voice", "label": seg})
+                continue
+            aid = seg.split("--")[-1].strip()
             aud = resolve_voice(project, aid, voices, names)
             audios.append(aud)
             aroles.append({"index": len(audios), "label": aid, "assetId": aid.replace("／", "--"), "role": "voice-identity"})

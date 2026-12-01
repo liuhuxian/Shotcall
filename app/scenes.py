@@ -80,33 +80,52 @@ def material_map(project: Path, scene: str) -> dict:
     return out
 
 
-def unit_refs(project: Path, scene: str) -> dict:
-    """units 表：镜头 -> [参考图路径]（读资产 ID，经绑定表解析）。"""
-    import assetsdb
+def _units_rows(project: Path, scene: str):
+    """用 unitslib 解析单元表，避免重复实现与读错第二张表。"""
+    import unitslib
     d = project / PLAN_DIR / scene
     f = next(iter(sorted(d.glob("units-v*.md"))), None) if d.is_dir() else None
-    out = {}
     if not f:
-        return out
+        return [], None
+    header, rows = unitslib.parse_table(f.read_text(encoding="utf-8"))
+    return rows, unitslib
+
+
+def _split_assets(raw: str) -> list:
+    """拆「C01-A；待补（AN04 …）」这类单元格：真实 ID 与待补分开。"""
+    ids = []
+    for seg in re.split(r"[；;]", raw or ""):
+        seg = seg.strip()
+        if not seg or seg in ("无", "—", "-") or "待补" in seg:
+            continue
+        for piece in re.split(r"[、，,\s]+", seg):
+            piece = piece.strip()
+            if piece and piece not in ("无", "—", "-"):
+                ids.append(piece)
+    return ids
+
+
+def unit_refs(project: Path, scene: str) -> dict:
+    """镜头 -> {images, assets}：由单元表的身份图/场景图（资产 ID）解析。"""
+    import assetsdb
+    rows, U = _units_rows(project, scene)
+    if not rows:
+        return {}
     try:
         bind = assetsdb.parse_bindings(project)
     except Exception:
         bind = {}
-    for m in re.finditer(r"^\|\s*(U\d{1,3})\s*\|([^\n]*)$", f.read_text(encoding="utf-8"), re.M):
-        cells = [c.strip() for c in m.group(2).split("|")]
-        if len(cells) < 6:
-            continue
-        shots = re.findall(r"SC\d{2}-S\d{3}", cells[0])
+    out = {}
+    for r in rows:
+        shots = re.findall(r"SC\d{2}-S\d{3}", U.cell(r, "内部镜号") or "")
         imgs, aids = [], []
-        for col in (cells[4], cells[5] if len(cells) > 5 else ""):
-            if not col or "待补" in col:
-                continue
-            for aid in re.split(r"[、，,;；\s]+", col):
+        for col in ("身份图", "场景图"):
+            for aid in _split_assets(U.cell(r, col)):
                 rec = bind.get(aid) or bind.get(aid.split("／")[0]) or {}
                 img = (rec.get("image") or "").strip()
                 if img and img not in imgs:
                     imgs.append(img)
-                if aid and aid not in aids:
+                if aid not in aids:
                     aids.append(aid)
         for sid in shots:
             out[sid] = {"images": imgs, "assets": aids}
@@ -115,16 +134,12 @@ def unit_refs(project: Path, scene: str) -> dict:
 
 def _unit_map(project: Path, scene: str) -> dict:
     """units 表：镜头 -> 单元。"""
-    d = project / PLAN_DIR / scene
-    f = next(iter(sorted(d.glob("units-v*.md"))), None) if d.is_dir() else None
+    rows, U = _units_rows(project, scene)
     out = {}
-    if not f:
-        return out
-    for m in re.finditer(r"^\|\s*(U\d{1,3})\s*\|([^\n]*)$", f.read_text(encoding="utf-8"), re.M):
-        cells = [c.strip() for c in m.group(2).split("|")]
-        if cells:
-            for sid in re.findall(r"SC\d{2}-S\d{3}", cells[0]):
-                out[sid] = m.group(1)
+    for r in rows:
+        uid = U.cell(r, "单元").strip()
+        for sid in re.findall(r"SC\d{2}-S\d{3}", U.cell(r, "内部镜号") or ""):
+            out[sid] = uid
     return out
 
 

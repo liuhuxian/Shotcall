@@ -49,21 +49,14 @@ def split_ids(text: str) -> list:
 
 
 def parse_units(md: str):
-    lines = [l for l in md.splitlines() if l.strip().startswith("|")]
-    header, rows = None, []
-    for i, line in enumerate(lines):
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if "单元" in cells and "帧数" in cells:
-            header = {c: j for j, c in enumerate(cells)}
-            body = lines[i + 1:]
-            break
-    if header is None:
-        raise SystemExit("找不到单元表头")
-    for line in body:
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if cells and re.fullmatch(r"U\d{1,3}", cells[0] or ""):
-            rows.append({name: (cells[idx] if idx < len(cells) else "") for name, idx in header.items()})
-    return header, rows
+    """交给 unitslib 解析：只认第一张单元表，兼容「无（…）」切点与混合待补。"""
+    try:
+        import unitslib
+    except Exception:
+        unitslib = None
+    if unitslib:
+        return unitslib.parse_table(md)
+    raise SystemExit("缺少 unitslib，无法解析单元表")
 
 
 def parse_shots(md: str) -> dict:
@@ -130,33 +123,51 @@ def main() -> int:
             seen.setdefault(sid, uid)
 
         # 切点
-        cuts = [float(x) for x in re.findall(r"[\d.]+", cell(r, "切点") or "")]
+        raw_cut = (cell(r, "切点") or "").strip()
+        cuts = []
+        head = re.split(r"[（(]", raw_cut)[0]
+        if head and head.strip() not in ("无", "—", "-", ""):
+            for part in re.split(r"[、，,]", head):
+                m2 = re.search(r"[\d.]+", part)
+                if m2:
+                    cuts.append(float(m2.group()))
         if len(ids) > 1:
             chk(f"{uid} 切点数 = 镜头数-1", len(cuts) == len(ids) - 1, f"{len(cuts)} vs {len(ids)-1}")
             chk(f"{uid} 切点递增", cuts == sorted(cuts))
             chk(f"{uid} 切点小于时长", all(c < frames / FPS for c in cuts), cuts)
 
         # 素材：待补只提醒，不拦
+        # 素材：单元格可能同时含真实 ID 与待补，按分号拆开各算
         for col in ("身份图", "场景图"):
-            raw = cell(r, col)
-            if "待补" in raw:
-                warn.append(f"{uid} {col} 待补：{raw.strip()}")
+            for seg in re.split(r"[；;]", cell(r, col) or ""):
+                seg = seg.strip()
+                if not seg or seg in ("无", "—", "-"):
+                    continue
+                if "待补" in seg:
+                    warn.append(f"{uid} {col} 待补：{seg}")
+                    continue
+                for aid in split_ids(seg):
+                    rec = bindings.get(aid) or bindings.get(aid.split("／")[0]) or {}
+                    img = (rec.get("image") or "").strip()
+                    chk(f"{uid} 资产 {aid} 有绑定图",
+                        bool(img) and (project / img).is_file(), img or "无")
+        voices = {}
+        vp = project / "00-项目管理/工作台/voices.json"
+        if vp.is_file():
+            try:
+                voices = json.loads(vp.read_text(encoding="utf-8"))
+            except Exception:
+                voices = {}
+        for seg in re.split(r"[；;]", cell(r, "音色") or ""):
+            seg = seg.strip()
+            if not seg or seg in ("无", "—", "-"):
                 continue
-        for aid in ([] if "待补" in cell(r, "身份图") else split_ids(cell(r, "身份图"))) + \
-                   ([] if "待补" in cell(r, "场景图") else split_ids(cell(r, "场景图"))):
-            rec = bindings.get(aid) or bindings.get(aid.split("／")[0]) or {}
-            img = (rec.get("image") or "").strip()
-            chk(f"{uid} 资产 {aid} 有绑定图", bool(img) and (project / img).is_file(), img or "无")
-        for aid in split_ids(cell(r, "音色")):
+            if "待补" in seg:
+                warn.append(f"{uid} 音色 待补：{seg}")
+                continue
+            aid = seg.split("--")[-1].strip()
             nm = (names.get(aid) or "").split("·")[0]
             cand = project / f"07-图像资产/角色音色/{nm}音色参考.wav"
-            voices = {}
-            vp = project / "00-项目管理/工作台/voices.json"
-            if vp.is_file():
-                try:
-                    voices = json.loads(vp.read_text(encoding="utf-8"))
-                except Exception:
-                    voices = {}
             hit = voices.get(aid) or (str(cand.relative_to(project)) if nm and cand.is_file() else "")
             chk(f"{uid} 音色 {aid} 可解析", bool(hit), hit or "未找到")
 

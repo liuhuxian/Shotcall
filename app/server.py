@@ -261,6 +261,35 @@ def _confirmed_artifact(rel: str) -> dict:
     return {}
 
 
+def _space_confirm_gate(asset: dict):
+    """分镜未确认前，不给出该场空间母版图（scene 类型）。
+
+    只看「这场 08 已产出分镜、且该资产在这份分镜/单元/需求里被引用」的情况；
+    与 08 无关的资产不受影响。
+    """
+    if str(asset.get("type") or "") != "scene":
+        return None
+    aid = str(asset.get("id") or "")
+    root = PROJECT / "08-镜头规划"
+    if not root.is_dir():
+        return None
+    st = _artifact_status(PROJECT)
+    for d in sorted(root.glob("N[0-9][0-9][0-9]")):
+        boards = sorted(d.glob("storyboard-v*.md"))
+        if not boards:
+            continue
+        refs = boards + sorted(d.glob("asset-needs-v*.md")) + sorted(d.glob("units-v*.md"))
+        text = "\n".join(x.read_text(encoding="utf-8", errors="ignore") for x in refs)
+        if aid not in text:
+            continue
+        latest = boards[-1]
+        status = st.get(str(latest.relative_to(PROJECT)))
+        if status != "已确认-当前":
+            return (f"{d.name} 的空间方案尚未确认（{latest.name}：{status or '未登记'}）；"
+                    f"先确认分镜再出场景母版图，避免按未定的空间出图")
+    return None
+
+
 def _generation_gate(scene: str, units: list, rel: str) -> dict:
     """文件级版本锁 + 镜头级确认 + 成果状态锁；返回缺失清单和有效 approval ids。"""
     missing, ids = [], []
@@ -2363,6 +2392,9 @@ class Handler(BaseHTTPRequestHandler):
                 asset = next((a for a in assets if a.get("id") == asset_id), None)
                 if not asset:
                     raise ValueError("未知资产")
+                _pg = _space_confirm_gate(asset)
+                if _pg:
+                    raise ValueError(_pg)
                 adoc = assetsdb.latest_asset_doc(PROJECT)
                 if adoc:
                     st = _artifact_status(PROJECT).get(str(adoc.relative_to(PROJECT)))
