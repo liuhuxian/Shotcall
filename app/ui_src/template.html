@@ -2272,7 +2272,7 @@ function assetDetailHtml(){
     <div class="dim" style="font-size:9px;margin-top:3px">${esc(h.version||'')} · ${esc(String(h.at||'').slice(0,10))}</div>
     <div style="display:flex;gap:5px;align-items:center;margin-top:2px">
       <span class="badge ${isCur?'b-acc':'b-ok'}" style="font-size:9px">${isCur?'当前绑定':'历史 '+esc(h.version||'')}</span>
-      ${isCur?'':`<button class="btn ok" style="font-size:9px;padding:1px 6px" onclick="adAdopt('${esc(h.file)}')">设为当前</button>`}
+      ${isCur?'':`<button class="btn ok" style="font-size:9px;padding:1px 6px" onclick="adAdopt('${esc(h.file)}')">绑定</button>`}
     </div>
   </div>`;}).join("");
   const seenFiles=new Set(hist.map(h=>h.file));
@@ -2341,7 +2341,7 @@ function assetDetailHtml(){
             style="position:absolute;right:-5px;top:-5px;width:15px;height:15px;border-radius:50%;background:#2a1212;color:#ff9a9a;
               font-size:11px;line-height:15px;text-align:center;cursor:pointer;border:1px solid #5a2020">×</span>
         </span>`).join('')}
-      ${AD.ref && AD.ref!==img ? `<button class="btn ok" style="font-size:10px;padding:2px 9px" title="把这张图设为该资产的当前绑定图" onclick="adAdopt('${esc(AD.ref)}')">设为当前图</button>`:''}
+      ${AD.ref && AD.ref!==img ? `<button class="btn ok" style="font-size:10px;padding:2px 9px" title="把这张图绑定为该资产的当前形象" onclick="adAdopt('${esc(AD.ref)}')">绑定</button>`:''}
       ${AD.ref?`<button class="btn ghost" style="font-size:10px;padding:1px 7px" onclick="AD.ref=null;AD.pickOpen=false;render()">清除引用</button>`:''}
     </div>
     ${AD.pickOpen?`<div class="panel" style="margin-bottom:8px;border-color:var(--acc)">

@@ -616,12 +616,18 @@ def build(project: Path) -> dict:
     histories = slot_history(project)
     binds = parse_bindings(project)
     # 绑定键可能带 C01--C01-A，统一按短 ID 对齐
+    # 按每条记录自己的短 ID 精确落位：槽位块（L05）与状态块（L05-A）在同一份
+    # 快照里都会出现，若用 setdefault 先到先得，靠前的槽位块会抢占状态块的键，
+    # 导致采用后仍显示旧版本。
     short = {}
-    for k, v in binds.items():
-        for cand in (v["id"].split("--")[-1].strip(), v.get("stateId", "")):
-            if cand:
-                short.setdefault(cand, v)
-        short.setdefault(k, v)
+    for _, v in binds.items():
+        sid = str(v.get("id", "")).split("--")[-1].strip()
+        if sid:
+            short[sid] = v
+    # stateId 只作兜底，不覆盖上面按自身短 ID 落位的记录
+    for _, v in binds.items():
+        if v.get("stateId"):
+            short.setdefault(v["stateId"], v)
     ignored = parse_ignored(project)
     for a in assets:
         if a.get("type") == "voice":      # 音色已由 voice 模块判定，不走图像绑定
