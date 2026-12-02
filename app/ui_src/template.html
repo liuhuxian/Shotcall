@@ -1948,7 +1948,10 @@ function sAssetsPage(){
             <div class="dim" style="font-size:10px;padding:2px 6px">点开可放大 / 采用</div>`
           :`<div style="height:110px;display:flex;align-items:center;justify-content:center" class="dim">未绑定</div>`}
         <div style="padding:7px 9px">
-          <div class="mono dim" style="font-size:10px">${esc(a.id)}</div>
+          <div class="mono dim" style="font-size:10px">${esc(a.id)}${
+            ' <span class="badge b-warn" style="font-size:9px" title="没有独立提示词，用的是描述符">提示词缺失</span>'
+            }${a.promptSource==='备用'?' <span class="dim" style="font-size:9px" title="文档里写作「备用完整中文提示词（本轮不排出图）」">备用词</span>':''}${
+            a.promptSource==='候选'?' <span class="dim" style="font-size:9px" title="文档里写作「原有候选提示词（留档）」">候选词</span>':''}</div>
           <div style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;text-decoration:underline dotted"
             title="打开生成历史 / 出图 / 改图" onclick="openAsset('${esc(a.id)}')">${esc(a.name)}</div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;margin-top:4px">
@@ -2472,6 +2475,10 @@ function assetDetailHtml(){
       </select>
       <span class="dim" style="font-size:10.5px">${AD.channel==='codex'?'用 Codex 登录态，不花 API 费用；输出约 1536×1024':'走本机显卡，可选 2656×1504'}</span>
     </div>
+    ${(()=>{const a=adAsset(); const src=(a&&a.promptSource)||''; if(!a) return '';
+      const label={'完整':'完整提示词','备用':'备用提示词（文档标「本轮不排出图」）','候选':'原有候选提示词（文档标「留档」）'}[src]||'⚠ 无独立提示词，下面用的是描述符';
+      const color=src?'#8b95a6':'var(--warn)';
+      return `<div style="font-size:10.5px;color:${color};margin-bottom:3px">提示词来源：${esc(label)}</div>`;})()}
     <textarea id="adPrompt" oninput="AD.prompt=this.value" style="width:100%;min-height:110px;background:#0f1216;border:1px solid var(--line);color:#c9d2e0;border-radius:6px;padding:7px 9px;font-size:11.5px;line-height:1.6">${esc(AD.prompt||'')}</textarea>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:7px">
       <span class="dim" style="font-size:11px">候选</span><input id="adN" type="number" min="1" max="4" value="${AD.n||1}" onchange="AD.n=this.value" style="width:45px;background:#0f1216;border:1px solid var(--line);color:#c9d2e0;border-radius:4px;padding:2px 5px">

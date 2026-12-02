@@ -122,20 +122,60 @@ def parse_ignored(project: Path) -> dict:
     return out
 
 
-def parse_prompts(project: Path) -> dict:
-    """从最新 assets-v*.md 的「完整中文生成提示词」取每项提示词；回退 project.json slot。"""
-    out = {}
+PROMPT_HEADS = (
+    "完整中文生成提示词",
+    "备用完整中文提示词",      # 场景/道具：“本轮不排出图”只是状态，不影响取词
+    "原有候选提示词",          # 辅助人物：“留档”同上
+    "完整中文提示词",
+)
+DESC_HEADS = ("完整描述符",)
+HEAD_RE = re.compile(r"^### ([A-Z]\d{2}(?:[／-][A-Za-z]+)?)｜(.+)$", re.M)
+
+
+def _cards(project: Path):
+    """按卡片切分最新资产文档：[(id, body)]。"""
     f = latest_asset_doc(project)
-    if f:
-        txt = f.read_text(encoding="utf-8")
-        heads = list(re.finditer(r"^### ([A-Z]\d{2}(?:[-／][A-Za-z]+)?)｜(.+)$", txt, re.M))
-        for i, m in enumerate(heads):
-            body = txt[m.end(): heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
-            pm = re.search(r"\*\*完整中文生成提示词\*\*\s*\n+(.*?)(?=\n\*\*|\n### |\n## |\Z)", body, re.S)
-            if not pm:
-                pm = re.search(r"\*\*完整描述符\*\*\s*\n+(.*?)(?=\n\*\*|\n### |\n## |\Z)", body, re.S)
-            if pm:
-                out[m.group(1)] = pm.group(1).strip()
+    if not f:
+        return []
+    txt = f.read_text(encoding="utf-8")
+    heads = list(HEAD_RE.finditer(txt))
+    out = []
+    for i, m in enumerate(heads):
+        body = txt[m.end(): heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
+        out.append((m.group(1), body))
+    return out
+
+
+def prompt_source(project: Path) -> dict:
+    """每项提示词来自哪种标题：完整 / 备用 / 候选 / 描述符回退。用于界面提示。"""
+    out = {}
+    for cid, body in _cards(project):
+        for h in PROMPT_HEADS:
+            m = re.search(rf"\*\*{re.escape(h)}[^\*]*\*\*\s*\n+(.*?)(?=\n\*\*|\n### |\n## |\Z)", body, re.S)
+            if m and m.group(1).strip():
+                out[cid] = ("完整" if h in ("完整中文生成提示词", "完整中文提示词")
+                            else "备用" if h.startswith("备用") else "候选")
+                break
+    return out
+
+
+def _section(body: str, heads) -> str:
+    """取首个出现的指定标题下面那段正文（到下一个 ** 小标题或卡片结束）。"""
+    best = None
+    for h in heads:
+        m = re.search(rf"\*\*{re.escape(h)}[^\*]*\*\*\s*\n+(.*?)(?=\n\*\*|\n### |\n## |\Z)", body, re.S)
+        if m and (best is None or m.start() < best.start()):
+            best = m
+    return best.group(1).strip() if best else ""
+
+
+def parse_prompts(project: Path) -> dict:
+    """取每项的「完整中文生成提示词」；兼容备用/原有候选两种标题写法。"""
+    out = {}
+    for cid, body in _cards(project):
+        v = _section(body, PROMPT_HEADS)
+        if v:
+            out[cid] = v
     fp = project / WB_PROJECT
     try:
         d = json.loads(fp.read_text(encoding="utf-8"))
@@ -153,15 +193,10 @@ def parse_prompts(project: Path) -> dict:
 def parse_descriptors(project: Path) -> dict:
     """完整描述符（用于首帧提示词），回退 project.json slot.descriptor。"""
     out = {}
-    f = latest_asset_doc(project)
-    if f:
-        txt = f.read_text(encoding="utf-8")
-        heads = list(re.finditer(r"^### ([A-Z]\d{2}(?:[-／][A-Za-z]+)?)｜(.+)$", txt, re.M))
-        for i, m in enumerate(heads):
-            body = txt[m.end(): heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
-            pm = re.search(r"\*\*完整描述符\*\*\s*\n+(.*?)(?=\n\*\*|\n### |\n## |\Z)", body, re.S)
-            if pm:
-                out[m.group(1)] = pm.group(1).strip()
+    for cid, body in _cards(project):
+        v = _section(body, DESC_HEADS)
+        if v:
+            out[cid] = v
     fp = project / WB_PROJECT
     try:
         d = json.loads(fp.read_text(encoding="utf-8"))
@@ -172,6 +207,7 @@ def parse_descriptors(project: Path) -> dict:
         if sid and sid not in out and slot.get("descriptor"):
             out[sid] = slot["descriptor"]
     return out
+
 
 
 def write_binding(project: Path, asset: dict, image_rel: str, version: str = None) -> Path:
@@ -612,6 +648,7 @@ def build(project: Path) -> dict:
         a["candidates"] = len(imgs)
 
     prompts = parse_prompts(project)
+    prompt_sources = prompt_source(project)
     descriptors = parse_descriptors(project)
     histories = slot_history(project)
     binds = parse_bindings(project)
@@ -641,6 +678,8 @@ def build(project: Path) -> dict:
         a["binding"] = b
         a["bound"] = bool(b and b.get("exists"))
         a["prompt"] = prompts.get(a["id"]) or ""
+        a["promptSource"] = prompt_sources.get(a["id"]) or ""
+        a["promptFallback"] = (not a["prompt"]) or (a["prompt"] == (descriptors.get(a["id"]) or ""))
         a["descriptor"] = descriptors.get(a["id"]) or a.get("descriptor") or ""
         a["history"] = histories.get(a["id"]) or histories.get(a["id"].replace("-", "--")) or []
         # 显示版本：历史里同一张图的最新版本优先于绑定快照的计数

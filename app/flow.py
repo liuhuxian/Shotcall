@@ -88,7 +88,14 @@ directing-cinematic-storyboards、h3-storyboard，以及
 
 身份说明、防错提醒和技术风险集中后置，不插断连续表演。
 
-2. storyboard-{{v}}.md
+**资产文档写法（后续 07 阶段同样适用）**
+
+- 每张资产卡只有两个内容标题：「完整描述符」「完整中文生成提示词」。
+  本轮是否出图、是否留档等状态写在卡片开头，不要写进标题。
+- 场景、道具、群体人物也必须有「完整中文生成提示词」；
+  不能只写描述符——描述符只说"有什么"，提示词才说"怎么画"。
+
+输出五件至 08-镜头规划/{{SCOPE}}/：
 
 前部：全场拍法、空间简图、导演阅读表。
 空间图标出人物起点、通道、主要机位位置和朝向；区分事实、提案、未知。
@@ -273,7 +280,10 @@ STEPS = [
          kind="07 Lira 图像资产", scope="全项目",
          pattern=r"^07-图像资产/assets-v(\d{3})(?:-\d+)?\.md$",
          output="07-图像资产/assets-{v}.md", deps=["05"],
-         prompt=_prompt("07", "Lira 图像资产", "film-lira-assets", ["05 已确认版；production-breakdown；02"], "07-图像资产/assets-vNNN.md", "全项目")),
+         prompt=_prompt("07", "Lira 图像资产", "film-lira-assets", ["05 已确认版；production-breakdown；02"], "07-图像资产/assets-vNNN.md", "全项目")
+         + "\n每张资产卡只写两个内容标题：「完整描述符」与「完整中文生成提示词」。\n"
+           "场景、道具、群体人物也要写「完整中文生成提示词」——描述符只说有什么，提示词才说怎么画。\n"
+           "本轮是否出图、是否留档等状态写在卡片开头，不要写进标题（标题带括号会让下游读不到提示词）。\n"),
     dict(key="08", no="08", stage="08", name="镜头规划", skill="ai-acting-system",
          kind="08 表演主稿", scope="{scene}",
          pattern=r"^08-镜头规划/(N\d{3})/acting-v(\d{3})(?:-\d+)?\.md$",
