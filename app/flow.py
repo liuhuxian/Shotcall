@@ -17,7 +17,7 @@ from pathlib import Path
 import artifacts
 import store
 
-VER = re.compile(r"-v(\d{3})(?:-\d+)?\.md$")
+VER = re.compile(r"-v(\d{3})(?:-\d+)?\.(?:md|json|txt|ya?ml)$")
 
 
 def _prompt(no, name, skill, inputs, output, scope):
@@ -194,10 +194,10 @@ U001 声音：人物对白 有（说话人）｜背景人声 有（内容或“�
 
 
 def _prompt_09():
-    return """你是本项目执行 Agent。只执行 09 视频提示词；加载 minimax-h3-video-prompts。
+    return """你是本项目执行 Agent。只执行 09 视频提示词。
 
-再按需加载：
-- .agents/skills-upstream/minimax-h3-prompt-writing   官方六段式
+再按需读取：
+- .agents/skills-upstream/minimax-h3-prompt-writing   官方六段式（项目内路径，存在就读）
 - 00-项目管理/LOCAL-FACTS.md                          帧数、声音四类、shotcall-units 块
 
 项目根：{{PROJECT}}
@@ -1096,15 +1096,22 @@ def register(project: Path, step_key: str, scene: str = "N001", path: str = None
     return {"ok": True, "path": rel, "output": out, "companion": companion}
 
 
-def _family_latest(project: Path, dep_path: str) -> str:
-    """同一家族里版本号最大的已登记文件（没有则返回原路径）。"""
+def _family_latest(project: Path, dep_path: str, require_confirmed: bool = False) -> str:
+    """同一家族里版本号最大的已登记文件（没有则返回原路径）。
+
+    require_confirmed=True 时只在「已确认-当前」里找：
+    把依赖指到一版还没确认的草稿，会让下游永远等一个不会生效的上游。
+    """
     import artifacts as _art
     fam, ver = _art.family_of(dep_path)
     best, best_ver = dep_path, ver
     for a in _all(project):
         f2, v2 = _art.family_of(a.get("path", ""))
-        if f2 == fam and v2 > best_ver:
-            best, best_ver = a["path"], v2
+        if f2 != fam or v2 <= best_ver:
+            continue
+        if require_confirmed and a.get("status") != "已确认-当前":
+            continue
+        best, best_ver = a["path"], v2
     return best
 
 
@@ -1120,9 +1127,37 @@ def _file_unchanged(project: Path, rec: dict) -> bool:
 
 
 def _restore_status_after_ack(project: Path, rec: dict, deps: list, data: dict) -> bool:
-    """上游认可后把状态恢复成「已确认-当前」，前提是真的可以确认。"""
+    """上游认可后把状态恢复成「已确认-当前」，前提是真的可以确认。
+
+    白名单：只有「本来就是 current.confirmed 的那一份」能被认可恢复。
+    草稿、历史旧版、已被同族新版取代的记录，一律不许借这条路变成已确认。
+    """
     if rec.get("status") != "已过期-禁止使用":
         return False
+
+    key = "::".join([rec.get("kind", ""), rec.get("scope", ""), rec.get("model", "")])
+    cur = (data.get("current") or {}).get(key) or {}
+    path = rec.get("path", "")
+    if cur.get("confirmed") != path:
+        family_has_newer = False
+        try:
+            import artifacts as _art
+            fam, ver = _art.family_of(path)
+            for a in data.get("artifacts") or []:
+                f2, v2 = _art.family_of(a.get("path", ""))
+                if f2 == fam and v2 > ver and a.get("status") == "已确认-当前":
+                    family_has_newer = True
+            lead = family_has_newer
+        except Exception:
+            lead = False
+        if lead:
+            # 同族已有新版成为当前 → 这份是历史版本，不是待复核
+            rec["status"] = "历史已替代"
+            rec.pop("stale_reason", None)
+            return False
+        rec["stale_reason"] = "这份不是当前确认版，不能通过「认可上游」恢复；请确认或新建版本"
+        return False
+
     if not _file_unchanged(project, rec):
         rec["stale_reason"] = "文件内容已改动，需重新确认"
         return False
@@ -1141,9 +1176,8 @@ def _restore_status_after_ack(project: Path, rec: dict, deps: list, data: dict) 
         return False
     rec["status"] = "已确认-当前"
     rec.pop("stale_reason", None)
-    key = "::".join([rec.get("kind", ""), rec.get("scope", ""), rec.get("model", "")])
-    cur = (data.get("current") or {}).get(key) or {}
-    if cur.get("confirmed") == rec.get("path") or cur.get("draft") == rec.get("path"):
+    rec["reviewedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    if cur.get("confirmed") == rec.get("path"):
         cur["status"] = "已确认-当前"
     return True
 
@@ -1177,7 +1211,7 @@ def ack_upstream(project: Path, step_key: str, scene: str = "N001", path: str = 
     before = list(rec.get("depends_on") or [])
     after, changes = [], []
     for dep in before:
-        new = _family_latest(project, dep)
+        new = _family_latest(project, dep, require_confirmed=True)
         after.append(new)
         if new != dep:
             changes.append({"from": dep, "to": new})

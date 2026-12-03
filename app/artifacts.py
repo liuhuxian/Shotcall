@@ -44,7 +44,7 @@ def load_registry(project: Path) -> dict:
 SKIP_DIRS = ("生成结果", "候选图片", "资产绑定", "历史版本", "工作台", "_develop-work",
              "trailer", "废图", "旧版本", "聊天附件")
 DOC_EXT = (".md",)
-VERSIONED = __import__("re").compile(r"-v(\d{3})(-\d+)?\.md$")
+VERSIONED = __import__("re").compile(r"-v(\d{3})(-\d+)?\.(?:md|json|txt|ya?ml)$")
 
 
 REF2VA_NAME = __import__("re").compile(r"/minimax-h3-ref2va-v(\d{3})(-\d+)?\.md$")
@@ -169,10 +169,15 @@ def build(project: Path) -> dict:
             confirmed_max[fam] = max(confirmed_max.get(fam, 0), ver)
     for item in known.values():
         fam, ver = family_of(item["path"])
-        if item["status"] == "draft" and ver < confirmed_max.get(fam, 0):
-            item["status"] = "superseded"
-            item["statusText"] = "历史已替代"
-            item["supersededBy"] = "同族更高版本已确认"
+        top = confirmed_max.get(fam, 0)
+        if ver >= top or not top:
+            continue
+        # 同族已有更高版本被确认：旧版一律是历史，不该继续算「上游过期」
+        # （否则侧栏会把早就不用的 v002 统计成"4 上游过期"，作者以为当前成果出问题）
+        item["status"] = "superseded"
+        item["statusText"] = "历史已替代"
+        item["supersededBy"] = "同族更高版本已确认"
+        item["staleDeps"] = []
 
     # 依赖失效判定：缺失 / 改动 / 仍是草稿 / 上游已更新到新版本（含传递）
     fam_max = {}
