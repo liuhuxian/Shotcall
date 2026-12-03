@@ -236,14 +236,10 @@ def derive_status(rec: dict) -> str:
         if rec.get("hold"):
             return S_HOLD
         return S_PENDING
-    # 顺序：回填 > 核对 > 绑定 > 候选 > 出图
-    # 核对必须在绑定之后才算数（先勾后绑会让状态撒谎）
-    if all(s.get("backfilled") for s in slots):
-        return S_DONE
-    if all(s.get("checked") and s.get("bound") for s in slots):
-        return S_BACKFILL
+    # 作者的规则：绑定就是认可（出图前自己已经看过）。
+    # 所以「全部槽都绑定了」= 这条需求完成，不再有核对与回填两道手续。
     if all(s.get("bound") for s in slots):
-        return S_CHECK
+        return S_DONE
     if any(s.get("candidates") for s in slots):
         return S_PICK
     return S_MAKE
@@ -636,6 +632,17 @@ def need_of(project: Path, scene: str, fp: str) -> dict:
     return {}
 
 
+def _need_bound(project: Path, scene: str, need_id: str) -> bool:
+    """这条需求的资产是否已经绑定（绑定即认可）。"""
+    for fp, rec in ((load_state(project).get("scenes") or {}).get(scene) or {}).items():
+        if fp.startswith("__"):
+            continue
+        for s in rec.get("slots") or []:
+            if str(s.get("sourceNeed") or "") == need_id and s.get("bound"):
+                return True
+    return False
+
+
 def unit_columns(project: Path, scene: str) -> dict:
     """{unit: {身份图: {ids, pending}, 场景图: {...}, 音色: {...}}}"""
     import unitslib as U
@@ -739,6 +746,8 @@ def blocked_units(project: Path, scene: str) -> list:
                 seg = seg.strip()
                 m = re.search(r"待补（(AN\d+) ([^）]+)）", seg)
                 if m:
+                    if _need_bound(project, scene, m.group(1)):
+                        continue      # 已经绑定了资产，这条不再是缺口
                     out.append({"unit": uid, "column": col, "need": m.group(1), "title": m.group(2).strip()})
                 elif "待补" in seg:
                     out.append({"unit": uid, "column": col, "need": "", "title": seg})
@@ -843,7 +852,7 @@ def decisions_for_08(project: Path, scene: str) -> str:
         slots = n.get("slots") or []
         if slots:
             for s in slots:
-                state = "已核对" if s.get("checked") else ("已绑定未核对" if s.get("bound") else "待出图")
+                state = "已绑定" if s.get("bound") else "待出图"
                 lines.append(f"- {n['id']} {n['title']} → {s.get('assetId')}（{state}，"
                              f"用于 {('、'.join(n.get('serves') or []) or '—')}）")
         elif n["status"] == "待替代":

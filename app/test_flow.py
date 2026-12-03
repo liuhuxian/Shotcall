@@ -44,6 +44,10 @@ def main():
     check("09 卡片要求过程说明不进文件",
           "不写「本轮做什么" in p09 and "完成后在对话里汇报" in p09, "")
 
+    step08 = next(x for x in flow.STEPS if x["key"] == "08")
+    p08 = flow._render(step08, REAL, "N001")["prompt"]
+    check("08 卡片附带补图决策", "补图决策" in p08, p08[-200:])
+
     hs = flow._headings(
         "### U001｜7.291667秒｜SC01-S010｜175帧\n\n"
         "### U002\n\n- 内部镜号: SC01-S020\n- 时长(秒): 6.583333\n")

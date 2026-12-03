@@ -116,6 +116,33 @@ def prompt_units(txt: str) -> list:
 PENDING = "待补"
 
 
+def resolved_pending(project: Path, label: str) -> dict:
+    """把 units 里的「待补（AN01 …）」按素材需求解析成已绑定的资产。
+
+    作者的规则是「绑定即认可」：图一绑，这条需求就算落地，
+    不需要回写 units 的文字。所以解析放在生成数据块这一步。
+    """
+    m = re.search(r"(AN\d+)", label or "")
+    if not m:
+        return {}
+    try:
+        import assetneeds
+        for sc in assetneeds.merged(project):
+            for n in sc.get("needs") or []:
+                if n.get("id") != m.group(1):
+                    continue
+                for s in n.get("slots") or []:
+                    if not s.get("bound"):
+                        continue
+                    aid = str(s.get("assetId") or "")
+                    if aid:
+                        return {"assetId": aid, "title": n.get("title") or "",
+                                "type": s.get("type") or n.get("type") or ""}
+    except Exception:
+        return {}
+    return {}
+
+
 def is_pending(text: str) -> bool:
     return PENDING in (text or "")
 
@@ -264,6 +291,15 @@ def build_block(project: Path, md_path: Path, storyboard_hint: str = None) -> di
                 if not seg or seg in ("无", "—", "-"):
                     continue
                 if is_pending(seg):
+                    got = resolved_pending(project, seg)
+                    if got and got.get("type") != "voice":
+                        img = resolve_image(project, got["assetId"], bindings)
+                        if img and img not in images:
+                            images.append(img)
+                            roles.append({"index": len(images), "label": got["assetId"],
+                                          "assetId": got["assetId"], "role": role_of(got["assetId"]),
+                                          "fromNeed": got.get("title") or ""})
+                        continue
                     pending.append({"slot": slot, "label": seg})
                     continue
                 for aid in split_ids(seg):
@@ -280,6 +316,14 @@ def build_block(project: Path, md_path: Path, storyboard_hint: str = None) -> di
             if not seg or seg in ("无", "—", "-"):
                 continue
             if is_pending(seg):
+                got = resolved_pending(project, seg)
+                if got and got.get("type") == "voice":
+                    aud = resolve_voice(project, got["assetId"], voices, names)
+                    if aud:
+                        audios.append(aud)
+                        aroles.append({"index": len(audios), "label": got["assetId"],
+                                       "assetId": got["assetId"], "role": "voice-identity"})
+                        continue
                 pending.append({"slot": "voice", "label": seg})
                 continue
             aid = seg.split("--")[-1].strip()

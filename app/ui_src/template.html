@@ -1899,7 +1899,7 @@ async function toggleNeedCheck(scene, fp, item, done){
 const NEED_ZONE = {open:'待处理', doing:'进行中', done:'已处理'};
 function needZone(st){
   if(['待决','暂缓','待修订','待替代'].includes(st)) return 'open';
-  if(['待出图','待选用','待核对','待回填'].includes(st)) return 'doing';
+  if(['待出图','待选用'].includes(st)) return 'doing';
   return 'done';
 }
 
@@ -1937,25 +1937,18 @@ function needCard(scene, n){
     </div>`;
   } else if(zone==='doing'){
     actions = `<div style="margin-top:7px">${slots.map(sl=>{
-      const st = sl.backfilled?'已回填':(sl.checked?'待回填':(sl.bound?'待核对':(sl.candidates?'待选用':'待出图')));
-      const bc = sl.backfilled||sl.checked?'b-ok':(sl.bound||sl.candidates?'b-warn':'b-mut');
+      const st = (sl.bound?'已绑定':(sl.candidates?'待选用':'待出图'));
+      const bc = sl.bound?'b-ok':(sl.candidates?'b-warn':'b-mut');
       return `<div style="border:1px solid var(--line);border-radius:7px;padding:6px 9px;margin-bottom:6px">
         <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
           <span class="mono" style="font-size:11px;color:var(--acc)">${esc(sl.assetId)}</span>
           <span class="badge ${bc}" style="font-size:9px">${esc(st)}</span>
-          ${sl.refState==='filled'?'<span class="badge b-ok" style="font-size:9px">08 已填此 ID</span>'
-            :(sl.refState==='pending'?'<span class="badge b-mut" style="font-size:9px">08 仍写待补</span>'
-            :(sl.refState==='none'?'<span class="badge b-warn" style="font-size:9px" title="units 里找不到这个资产 ID，可能填错或还没回填">08 未用此 ID</span>':''))}
+          ${sl.bound?'<span class="badge b-ok" style="font-size:9px">生成时按此 ID 解析</span>':''}
           <span class="dim" style="font-size:10.5px">${esc(sl.label||'')}</span>
           <span style="flex:1"></span>
           <button class="btn ok" style="font-size:10px;padding:2px 8px" onclick="openAsset('${esc(sl.assetId)}')">去出图</button>
         </div>
-        ${sl.checked?`<div style="font-size:10px;margin-top:4px;color:var(--warn)">
-          核对已通过，等 08 重跑把「待补」换成 ${esc(sl.assetId)} 后自动消解</div>`:''}
-        ${(sl.checks||[]).length?`<div class="dim" style="font-size:10px;margin-top:4px">核对项（全过才可回填）</div>
-          ${(sl.checks||[]).map(c=>`<label style="display:flex;gap:5px;align-items:flex-start;font-size:11px;margin:2px 0;cursor:pointer">
-            <input type="checkbox" ${c.done?'checked':''} onchange="checkSlot('${esc(scene)}','${esc(n.fp)}','${esc(sl.assetId)}','${esc(c.item)}',this.checked)" style="margin-top:2px">
-            <span>${esc(c.item)}</span></label>`).join('')}`:''}
+        ${sl.bound?`<div class="dim" style="font-size:10px;margin-top:4px">已绑定即完成；units 里的「待补」在生成时会解析成 ${esc(sl.assetId)}</div>`:''}
       </div>`}).join('')}
       <button class="btn ghost" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(scene)}','${esc(n.fp)}','reset')">撤销采纳</button>
     </div>`;
@@ -2039,6 +2032,9 @@ function assetNeedsPanel(){
   return `<div class="panel" style="margin-bottom:14px">
     <div class="ph"><span>补图需求</span>
       <span class="dim">采纳会建资产槽并生成工作单；消解要等资产回填</span>
+      ${scenes.some(sc=>(sc.needs||[]).some(n=>(n.slots||[]).some(s=>s.checked&&s.bound)))?`<button class="btn ghost" style="font-size:10px;padding:2px 9px;border-color:var(--ok);color:var(--ok)"
+        title="把已核对已绑定的补图回填进 units，产出新版 08（不调 Agent）；新版本仍需你确认"
+        onclick="backfill08('${esc((scenes[0]||{}).scene||'N001')}')">回填出新版 08</button>`:''}
       <a class="btn ghost" style="font-size:10px;padding:2px 9px;text-decoration:none"
         href="/api/asset-needs/decisions?scene=${esc((scenes[0]||{}).scene||'N001')}" download
         title="给 08 重跑时读的决策清单">导出决策清单</a></div>
@@ -3063,6 +3059,17 @@ async function ackAllStale(no){
   toast(n?('已认可 '+n+' 份'+(k?('，'+k+' 份无需改动'):'')):'没有需要认可的成果');
   STG.data=null; FLOW.data=null;
   await loadFlow(FLOW.scene||'N001', true); await loadStages(true); render();
+}
+
+async function backfill08(scene){
+  if(!confirm('把已核对、已绑定的补图回填进 units，生成新版 08（不调 Agent）？\n\n会复制 08 五件到下一版，只改 units 的待补单元格和 asset-needs 的回填记录；新版本登记为草稿，还需要你确认。')) return;
+  const r = await fetch('/api/asset-needs/backfill-08',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({scene})});
+  const j = await r.json();
+  if(!r.ok) return toast(j.error||'回填失败');
+  toast('已生成 '+j.version+'：'+j.replaced.map(x=>x.need+'→'+x.asset).join('、')+'（草稿，待确认）');
+  ANE.data=null; STG.data=null; FLOW.data=null;
+  await loadAssetNeeds(true); await loadStages(true); render();
 }
 
 async function syncBindingsDoc(){

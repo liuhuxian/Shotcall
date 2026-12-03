@@ -754,6 +754,16 @@ def _render(step, project, scene, episode=None):
     prompt = prompt.replace("{{SCOPE}}", scope)
     prompt = prompt.replace("{{INPUTS}}", "\n".join(f"- {x}" for x in inputs) or "- （无）")
     prompt = prompt.replace("{{OUTPUT}}", out)
+    if step.get("key") == "08":
+        # 补图决策直接附在 08 卡片里：重跑时按清单把「待补」换成已核对好的资产，
+        # 否则 Agent 只看到旧的 units（还写着待补），会原样再抄一遍。
+        try:
+            import assetneeds as _an
+            decision = _an.decisions_for_08(project, scene).strip()
+            if decision:
+                prompt += "\n\n---\n\n" + decision + "\n"
+        except Exception:
+            pass
     return {"prompt": prompt, "latest": latest, "nextVersion": f"v{nv:03d}",
             "nextPath": out, "inputs": inputs}
 
@@ -1319,6 +1329,16 @@ def ack_upstream(project: Path, step_key: str, scene: str = "N001", path: str = 
     if not rec:
         raise ValueError("这份成果还没登记，不能认可上游")
 
+    # 上游链上还有过期的：先逐层认可上游，否则恢复时会被“上游尚未确认”卡住
+    by = {a.get("path"): a for a in d.get("artifacts") or []}
+    chain = [x for x in _ack_order(by, [rel]) if x != rel]
+    upstream_done = []
+    if chain:
+        got = ack_many(project, chain)
+        upstream_done = [x.get("path") for x in got.get("acked") or []]
+        d = _json.loads(f.read_text(encoding="utf-8"))
+        rec = next((a for a in d.get("artifacts") or [] if a.get("path") == rel), None)
+
     before = list(rec.get("depends_on") or [])
     after, changes = [], []
     for dep in before:
@@ -1336,8 +1356,17 @@ def ack_upstream(project: Path, step_key: str, scene: str = "N001", path: str = 
             _all_drop()
             note = ("依赖已是最新，已把状态恢复为已确认-当前" if restored
                     else f"同族已有新版成为当前，已标记为{rec.get('status')}")
-            return {"ok": True, "path": rel, "changes": [], "note": note}
-        return {"ok": True, "path": rel, "changes": [], "note": "依赖已经是最新，无需改动"}
+            if upstream_done:
+                note = f"已先认可上游 {len(upstream_done)} 份；" + note
+            res = {"ok": True, "path": rel, "changes": [], "note": note}
+            if upstream_done:
+                res["upstream"] = upstream_done
+            return res
+        res = {"ok": True, "path": rel, "changes": [], "note": "依赖已经是最新，无需改动"}
+        if upstream_done:
+            res["upstream"] = upstream_done
+            res["note"] = f"已先认可上游 {len(upstream_done)} 份"
+        return res
 
     rec["depends_on"] = list(dict.fromkeys(after))
     rec["ackedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
@@ -1359,7 +1388,11 @@ def ack_upstream(project: Path, step_key: str, scene: str = "N001", path: str = 
         out.write(_json.dumps({"at": rec["ackedAt"], "path": rel, "changes": changes},
                               ensure_ascii=False) + "\n")
     _all_drop()
-    return {"ok": True, "path": rel, "changes": changes}
+    out2 = {"ok": True, "path": rel, "changes": changes}
+    if upstream_done:
+        out2["upstream"] = upstream_done
+        out2["note"] = f"已先认可上游 {len(upstream_done)} 份"
+    return out2
 
 
 ASSET_DOC_RE = re.compile(r"^07-图像资产/assets-v(\d{3})(?:-\d+)?\.md$")
@@ -1553,6 +1586,126 @@ def repair_after_assets_bump(project: Path, new_rel: str) -> list:
         pass
     _all_drop()
     return restored
+
+
+def _ack_order(by: dict, roots: list) -> list:
+    """依赖链上已过期的成果，最深（最上游）优先；roots 放最后。"""
+    out, seen = [], set()
+
+    def walk(p):
+        if p in seen:
+            return
+        seen.add(p)
+        rec = by.get(p)
+        if not rec:
+            return
+        for dep in rec.get("depends_on") or []:
+            walk(dep)
+        if rec.get("status") == "已过期-禁止使用":
+            out.append(p)
+
+    for r in roots:
+        walk(r)
+    return list(dict.fromkeys(out))
+
+
+BACKFILL_KINDS = [("08 表演主稿", "acting"), ("08 分镜", "storyboard"),
+                  ("08 连续性台账", "continuity-ledger"), ("08 生成单元", "units"),
+                  ("08 素材需求", "asset-needs")]
+
+
+def _ready_backfill(project: Path, scene: str) -> dict:
+    """已核对、已绑定、图也存在的补图槽：{需求编号: 资产ID}。"""
+    import assetsdb
+    import assetneeds as _an
+    bindings = assetsdb.parse_bindings(project)
+    out = {}
+    for sc in _an.merged(project):
+        if sc.get("scene") != scene:
+            continue
+        for n in sc.get("needs") or []:
+            for slot in n.get("slots") or []:
+                aid = str(slot.get("assetId") or "").strip()
+                if not (slot.get("checked") and slot.get("bound") and aid):
+                    continue
+                if not (bindings.get(aid) or {}).get("image"):
+                    continue
+                out[str(slot.get("sourceNeed") or n.get("id") or "")] = aid
+    return out
+
+
+def backfill_units(project: Path, scene: str = "N001") -> dict:
+    """把已核对已绑定的补图机械回填进 units，产出新版 08（不调 Agent）。
+
+    08 五件必须同版：只改 units 里的「待补（ANxx …）」与 asset-needs 末尾的回填记录，
+    acting/storyboard/ledger 原样复制到下一版。新版本只登记为草稿，仍需导演确认。
+    """
+    arts = _all(project)
+    cur = {}
+    for kind, _slug in BACKFILL_KINDS:
+        cand = [a for a in arts if a.get("kind") == kind and a.get("scope") == scene
+                and _is_confirmed(a)]
+        if not cand:
+            raise ValueError(f"缺少已确认的 {kind}（{scene}），先把 08 这一版确认齐")
+        cand.sort(key=lambda a: _ver(a["path"]))
+        cur[kind] = cand[-1]
+    vers = {kind: _ver(rec["path"]) for kind, rec in cur.items()}
+    if len(set(vers.values())) != 1:
+        raise ValueError("08 五件不同版，先统一：" +
+                         "、".join(f"{k}=v{v:03d}" for k, v in vers.items()))
+    ver = next(iter(vers.values()))
+    newv = ver + 1
+
+    ready = _ready_backfill(project, scene)
+    if not ready:
+        raise ValueError("没有已核对且已绑定的补图：先在补图需求里勾完核对项并绑定图片")
+
+    units_rel = cur["08 生成单元"]["path"]
+    txt = (project / units_rel).read_text(encoding="utf-8")
+    replaced = []
+    for need, aid in ready.items():
+        pat = re.compile(r"待补[（(]" + re.escape(need) + r"[^）)\n]*[）)]")
+        if not pat.search(txt):
+            continue
+        txt = pat.sub(aid, txt)
+        replaced.append({"need": need, "asset": aid})
+    if not replaced:
+        raise ValueError("units 里已经没有这些需求的「待补」，无需回填")
+
+    base = Path(units_rel).parent.as_posix()
+    created, ledger_new = [], None
+    for kind, _slug in BACKFILL_KINDS:
+        old_rel = cur[kind]["path"]
+        old_name = Path(old_rel).name
+        new_name = re.sub(r"-v\d{3}(?:-\d+)?\.", f"-v{newv:03d}.", old_name, count=1)
+        new_rel = f"{base}/{new_name}"
+        if (project / new_rel).exists():
+            raise ValueError(f"{new_rel} 已存在，先处理同名文件")
+        content = (project / old_rel).read_text(encoding="utf-8")
+        if kind == "08 生成单元":
+            content = txt
+        elif kind == "08 素材需求":
+            tail = ["", f"## 回填记录（v{newv:03d}）", ""]
+            tail += [f"- {r['need']} → {r['asset']}" for r in replaced]
+            content = content.rstrip() + "\n" + "\n".join(tail) + "\n"
+        (project / new_rel).write_text(content, encoding="utf-8")
+        created.append((kind, new_rel))
+
+    drafts, errors = [], []
+    for kind, rel in created:
+        if kind == "08 连续性台账":
+            continue                      # 登记分镜时会连带登记台账
+        try:
+            out = register(project, "08", scene, rel)
+            drafts.append(out.get("path"))
+        except Exception as e:
+            errors.append(f"{rel}：{e}")
+    _all_drop()
+    if errors:
+        raise ValueError("新版部分登记失败：" + "；".join(errors[:3]))
+    return {"ok": True, "version": f"v{newv:03d}",
+            "created": [rel for _, rel in created],
+            "drafts": drafts, "replaced": replaced}
 
 
 def ack_many(project: Path, paths: list) -> dict:

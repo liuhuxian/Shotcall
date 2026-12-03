@@ -169,6 +169,36 @@ def main():
     again = flow.ack_many(p3, targets)
     check("一键认可：再点一次不会重复改", not again["acked"] and len(again["skipped"]) == 3, again)
 
+    print("= 认可下游会先修上游 =")
+    p4 = make_project([("C01-A", "07-图像资产/候选图片/c01.png"),
+                       ("L02-A", "07-图像资产/候选图片/l02.png")])
+    led = "08-镜头规划/N001/continuity-ledger-v003.json"
+    (p4 / led).write_text("{}", encoding="utf-8")
+    st4 = json.loads((p4 / "00-项目管理/artifact-state.json").read_text(encoding="utf-8"))
+    st4["artifacts"].append({"kind": "08 连续性台账", "scope": "N001", "path": led,
+                             "status": "已过期-禁止使用",
+                             "depends_on": ["07-图像资产/assets-v039.md"],
+                             "stale_reason": "上游已替换：07-图像资产/assets-v039.md"})
+    units = next(a for a in st4["artifacts"] if a["kind"] == "08 生成单元")
+    units["status"] = "已确认-当前"
+    units.pop("stale_reason", None)
+    units["depends_on"] = ["07-图像资产/assets-v040.md"]
+    nine = next(a for a in st4["artifacts"] if a["kind"] == "09 视频提示词")
+    nine["depends_on"] = ["08-镜头规划/N001/units-v003.md", led, "07-图像资产/assets-v039.md"]
+    nine["status"] = "已过期-禁止使用"
+    nine["stale_reason"] = f"上游尚未确认：{led}（已过期-禁止使用）"
+    st4["current"] = {
+        "09 视频提示词::N001::": {"confirmed": nine["path"], "status": "已过期-禁止使用", "draft": None},
+        "08 连续性台账::N001::": {"confirmed": led, "status": "已过期-禁止使用", "draft": None},
+    }
+    (p4 / "00-项目管理/artifact-state.json").write_text(
+        json.dumps(st4, ensure_ascii=False, indent=1), encoding="utf-8")
+    out4 = flow.ack_upstream(p4, "09", "N001", nine["path"])
+    st5 = statuses(p4)
+    check("认可下游时先恢复上游台账", st5[led] == "已确认-当前", st5)
+    check("下游 09 随之恢复", st5[nine["path"]] == "已确认-当前", st5)
+    check("返回里带上游认可清单", led in (out4.get("upstream") or []), out4)
+
     print(f"\n通过 {len(PASS)} · 失败 {len(FAIL)}")
     return 0 if not FAIL else 1
 
