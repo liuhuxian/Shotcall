@@ -1101,6 +1101,9 @@ function genUnitRow(u){
       ${mine.length?`<span class="badge b-ok" style="font-size:10px">已有 ${mine.length} 条</span>`:''}
       ${(u.storyboard&&u.storyboard.path)?`<span class="badge" style="font-size:10px;border-color:var(--acc);color:var(--acc)">分镜图 第${u.storyboard.row}行</span>`:''}
       ${(u.audios||[]).length?`<span class="badge" style="font-size:10px;border-color:var(--ok);color:var(--ok)">音色 ${u.audios.length}</span>`:''}
+      ${(u.pending||[]).length?`<span class="badge b-warn" style="font-size:9.5px"
+        title="units 里这些槽还是待补，提交会被门禁拦下：\n${esc((u.pending||[]).map(p=>p.label||'').join('\n'))}">${
+          esc([...new Set((u.pending||[]).map(p=>({scene:'场景图',voice:'音色',identity:'身份图'})[p.slot]||p.slot))].join('、'))}待补</span>`:''}
       <button class="btn ghost" style="margin-left:auto;font-size:11px;padding:3px 9px"
         onclick="GEN.open=GEN.open||{};GEN.open['${u.id}']=!GEN.open['${u.id}'];render()">
         ${GEN.open && GEN.open[u.id] ? '收起' : '审核稿'}</button>
@@ -3046,6 +3049,22 @@ async function ackUpstream(key, path){
   await loadFlow(FLOW.scene||'N001', true); await loadStages(true); render();
 }
 
+async function ackAllStale(no){
+  const d = STG.data||{};
+  const paths = [...new Set((d.artifacts||[]).filter(a=>a.stage===no &&
+      ((a.staleDeps||[]).length || a.status==='expired')).map(a=>a.path))];
+  if(!paths.length) return toast('没有需要认可的成果');
+  if(!confirm('把这一阶段 '+paths.length+' 份成果的依赖改成上游最新版本？\n\n只改依赖指向，不改文件内容；能恢复的会恢复成已确认-当前。')) return;
+  const r = await fetch('/api/workflow/ack-all',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({paths})});
+  const j = await r.json();
+  if(!r.ok) return toast(j.error||'认可失败');
+  const n=(j.acked||[]).length, k=(j.skipped||[]).length;
+  toast(n?('已认可 '+n+' 份'+(k?('，'+k+' 份无需改动'):'')):'没有需要认可的成果');
+  STG.data=null; FLOW.data=null;
+  await loadFlow(FLOW.scene||'N001', true); await loadStages(true); render();
+}
+
 async function syncBindingsDoc(){
   const r = await fetch('/api/assets/sync-bindings',{method:'POST'});
   const j = await r.json();
@@ -3411,9 +3430,11 @@ function artName(kind){
 function artFamily(p){
   // ref2va 与普通命名是同一份提示词，归并成一个家族
   const norm = String(p||'').replace(/minimax-h3-ref2va-v(\d{3})/, 'minimax-h3-v$1');
-  return norm.replace(/-v\d{3}(?:-\d+)?\.md$/, '');
+  // 台账是 .json，只剥 .md 会让它和别的文件分不到一个家族
+  return norm.replace(/-v\d{3}(?:-\d+)?\.(?:md|json|txt|ya?ml)$/, '');
 }
-function artVersion(a){ const m=/-v(\d{3})(?:-\d+)?\.md$/.exec(a.path||''); return m?parseInt(m[1],10):0; }
+const ART_VER_RE = /-v(\d{3})(?:-\d+)?\.(?:md|json|txt|ya?ml)$/;
+function artVersion(a){ const m=ART_VER_RE.exec(a.path||''); return m?parseInt(m[1],10):0; }
 function artVersionLabel(a){ return 'v'+String(artVersion(a)).padStart(3,'0')+(a.scope?' · '+a.scope:'')+' · '+artName(a.kind)+(a.model?' · '+a.model:'')+' · '+(ART_LABEL[a.status]||a.status); }
 function artPick(fam,path){ ART_PICK[fam]=path; render(); }
 function artGrouped(items){
@@ -3509,9 +3530,16 @@ function sStageBody(no){
     </tr>`;
   }).join("");
 
+  const stalePaths = [...new Set((d.artifacts||[]).filter(a=>a.stage===no &&
+      ((a.staleDeps||[]).length || a.status==='expired')).map(a=>a.path))];
   return `<div class="panel">
     <div class="ph"><span><span class="mono dim">${st.no}</span> ${esc(st.name)}</span>
-      <span class="dim">${esc(st.desc)} · ${st.fileCount} 个文件 · ${groups.length} 项成果</span></div>
+      <span style="display:flex;gap:8px;align-items:center">
+        <span class="dim">${esc(st.desc)} · ${st.fileCount} 个文件 · ${groups.length} 项成果</span>
+        ${stalePaths.length>1?`<button class="btn ghost" style="font-size:11px;padding:3px 10px;border-color:var(--warn);color:var(--warn)"
+          title="把这一阶段所有上游过期的成果一次改到最新版本；只改依赖指向，不改文件内容"
+          onclick="ackAllStale('${st.no}')">一键认可（${stalePaths.length}）</button>`:''}
+      </span></div>
     <div class="pb">
       ${groups.length?`<table>
         <thead><tr><th style="width:64px">状态</th><th>成果</th><th style="width:140px">范围</th>

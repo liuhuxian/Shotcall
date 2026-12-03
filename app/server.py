@@ -2771,6 +2771,19 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, json.dumps({"error": str(e)}, ensure_ascii=False).encode("utf-8"),
                            "application/json; charset=utf-8")
             return
+        if path == "/api/workflow/ack-all":
+            try:
+                body = self._json_body()
+                paths = body.get("paths") or []
+                if not isinstance(paths, list):
+                    raise ValueError("paths 必须是数组")
+                out = flow.ack_many(PROJECT, [str(x) for x in paths])
+                self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            except Exception as e:
+                self._send(400, json.dumps({"error": str(e)}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            return
         if path == "/api/workflow/register":
             try:
                 body = self._json_body()
@@ -3579,6 +3592,16 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     a = ap.parse_args()
     payload()  # 预热
+    # 资产总表换版会级联标过期；启动时按引用资产补一次自愈（只恢复没受影响的）
+    try:
+        import assetsdb as _adb
+        _latest = _adb.latest_asset_doc(PROJECT)
+        if _latest:
+            _got = flow.repair_after_assets_bump(PROJECT, str(_latest.relative_to(PROJECT)))
+            if _got:
+                print(f"[heal] 资产换版自愈：恢复 {len(_got)} 个成果", flush=True)
+    except Exception as _e:
+        print("[heal] 跳过：", _e, flush=True)
     start_background()
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     print(f"导演工作台 → http://{a.host}:{a.port}")

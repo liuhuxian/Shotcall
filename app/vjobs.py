@@ -358,6 +358,7 @@ def parse_sync_refs(project: Path, scene: str) -> dict:
         out[u.get("id")] = {"refs": refs, "assetIds": u.get("assetIds") or [],
                             "chainFrom": u.get("chainFrom"),
                             "continuation": u.get("continuation"),
+                            "pending": u.get("pendingAssets") or [],
                             "audios": audios,
                             # roles 可能是对象（契约）也可能是旧文件里的字符串，两种都容忍
                             "audioAssetIds": [r.get("assetId") if isinstance(r, dict) else None
@@ -396,6 +397,7 @@ def parse_units(project: Path, scene: str) -> list:
         u["chainFrom"] = s.get("chainFrom")
         u["continuation"] = s.get("continuation")
         u["audioAssetIds"] = s.get("audioAssetIds") or []
+        u["pending"] = s.get("pending") or []
         u["assetIds"] = [a.split("--")[-1] for a in (s.get("assetIds") or [])]
         if assetsdb:
             for r in u.get("refs") or []:

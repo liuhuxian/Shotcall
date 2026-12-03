@@ -1362,6 +1362,250 @@ def ack_upstream(project: Path, step_key: str, scene: str = "N001", path: str = 
     return {"ok": True, "path": rel, "changes": changes}
 
 
+ASSET_DOC_RE = re.compile(r"^07-图像资产/assets-v(\d{3})(?:-\d+)?\.md$")
+
+
+def _asset_doc_bindings(project: Path, rel: str):
+    """读某版资产总表的「当前绑定」机器表：{资产ID: 图片路径}；读不到返回 None。"""
+    import assetsdb
+    f = project / rel
+    if not f.is_file():
+        return None
+    txt = f.read_text(encoding="utf-8")
+    if assetsdb.BIND_BEGIN not in txt:
+        return None
+    seg = txt[txt.index(assetsdb.BIND_BEGIN):]
+    if assetsdb.BIND_END in seg:
+        seg = seg[:seg.index(assetsdb.BIND_END)]
+    out = {}
+    for line in seg.splitlines():
+        m = re.match(r"\|\s*([A-Z]\d{2}(?:-[A-Z])?)\s*\|[^|]*\|\s*(.*?)\s*\|", line)
+        if not m:
+            continue
+        img = m.group(2).strip().strip("`").strip()
+        out[m.group(1)] = "" if img in ("—", "-", "") else img
+    return out
+
+
+def _units_used_assets(project: Path, rel: str):
+    """units 表里实际引用的图像资产（身份图/场景图；跳过待补）。"""
+    f = project / rel
+    if not f.is_file():
+        return None
+    import unitslib as _ul
+    try:
+        _, rows = _ul.parse_table(f.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    ids = set()
+    for r in rows:
+        for col in ("身份图", "场景图"):
+            for seg in re.split(r"[；;]", _ul.cell(r, col) or ""):
+                if "待补" in seg:
+                    continue
+                for aid in _ul.split_ids(seg):
+                    ids.add(_ul.asset_short_id(aid))
+    return ids
+
+
+def _prompt_used_assets(project: Path, rel: str):
+    """09 提示词数据块里实际引用的图像资产。"""
+    f = project / rel
+    if not f.is_file():
+        return None
+    import vjobs as _vj
+    units, err = _vj.shots_block(f.read_text(encoding="utf-8"))
+    if err:
+        return None
+    ids = set()
+    for u in units:
+        for r in (u.get("referenceImageRoles") or []):
+            if isinstance(r, dict):
+                ids.add(str(r.get("assetId") or r.get("label") or ""))
+        for aid in (u.get("assetIds") or []):
+            ids.add(str(aid))
+    out = set()
+    for aid in ids:
+        aid = str(aid or "").split("--")[-1].split("／")[-1].strip()
+        if aid:
+            out.add(aid)
+    return out
+
+
+def _used_image_assets(project: Path, rec: dict):
+    """成果实际用到的图像资产；None = 判断不了（保持旧的严格判定）。"""
+    kind = str(rec.get("kind") or "")
+    rel = str(rec.get("path") or "")
+    if "音色" in kind or "音色参考" in rel:
+        return set()                       # 音色资产与候选图无关
+    if kind.endswith("生成单元"):
+        return _units_used_assets(project, rel)
+    if kind.startswith("09 "):
+        main = rel[:-6] + ".md" if rel.endswith(".zh.md") else rel
+        return _prompt_used_assets(project, main)
+    m = re.search(r"^08-镜头规划/(N\d{3})/.*?-v(\d{3})(?:-\d+)?\.[a-z]+$", rel)
+    if kind.startswith("08 ") and m:
+        # 同一套 08 是整体重跑的：由同版 units 决定这一套是否真的受影响
+        return _units_used_assets(project, f"08-镜头规划/{m.group(1)}/units-v{m.group(2)}.md")
+    return None
+
+
+def repair_after_assets_bump(project: Path, new_rel: str) -> list:
+    """资产总表换版后，把「引用到的资产没变」的成果恢复成已确认-当前。
+
+    确认新 assets-vNNN 时，artifact_guard 会把依赖旧版的成果一律标成
+    已过期-禁止使用；这里按成果实际引用的资产逐一比对绑定：
+    只有用到的图真的换了才留在过期，其余自动重新认可，并写 upstream-acks 审计。
+    """
+    if not ASSET_DOC_RE.match(new_rel or ""):
+        return []
+    f = project / artifacts.STATE_FILE
+    if not f.exists():
+        return []
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    arts = d.get("artifacts") or []
+    old_rels = {a.get("path") for a in arts
+                if a.get("status") == "历史已替代" and ASSET_DOC_RE.match(a.get("path") or "")}
+    old_rels.discard(new_rel)
+    if not old_rels:
+        return []
+    new_map = _asset_doc_bindings(project, new_rel)
+    if new_map is None:
+        return []
+    by_path = {a.get("path"): a for a in arts}
+    map_cache, restored = {}, []
+    now = time.strftime("%Y-%m-%dT%H:%M:%S")
+
+    def _old_of(a):
+        return next((x for x in (a.get("depends_on") or []) if x in old_rels), None)
+
+    progress = True
+    while progress:
+        progress = False
+        for a in arts:
+            if a.get("status") != "已过期-禁止使用":
+                continue
+            old = _old_of(a)
+            if not old:
+                continue
+            ids = _used_image_assets(project, a)
+            if ids is None:
+                continue
+            if old not in map_cache:
+                map_cache[old] = _asset_doc_bindings(project, old)
+            old_map = map_cache[old]
+            if old_map is None:
+                continue
+            if any(old_map.get(i) != new_map.get(i) for i in ids):
+                continue                   # 用到的图真换了，必须重跑
+            # 其它依赖还有过期就不急着恢复，等下一轮（先恢复上游）
+            blocked = False
+            for dep in a.get("depends_on") or []:
+                if dep in (old, new_rel):
+                    continue
+                r = by_path.get(dep)
+                if r is not None and r.get("status") == "已过期-禁止使用":
+                    blocked = True
+                    break
+            if blocked:
+                continue
+            a["depends_on"] = [new_rel if x == old else x for x in (a.get("depends_on") or [])]
+            a["status"] = "已确认-当前"
+            a.pop("stale_reason", None)
+            a["ackedAt"] = now
+            restored.append(a.get("path"))
+            by_path[a.get("path")] = a
+            progress = True
+        # 第二类：只是因为某个上游临时过期而变红（不是换版），上游恢复后一起恢复
+        for a in arts:
+            if a.get("status") != "已过期-禁止使用":
+                continue
+            m2 = re.match(r"上游尚未确认：(.+?)（已过期-禁止使用）", str(a.get("stale_reason") or ""))
+            if not m2:
+                continue
+            dep = m2.group(1)
+            if (by_path.get(dep) or {}).get("status") != "已确认-当前":
+                continue
+            if any((by_path.get(x) or {}).get("status") == "已过期-禁止使用"
+                   for x in (a.get("depends_on") or []) if x != dep):
+                continue
+            a["status"] = "已确认-当前"
+            a.pop("stale_reason", None)
+            a["ackedAt"] = now
+            restored.append(a.get("path"))
+            by_path[a.get("path")] = a
+            progress = True
+    if not restored:
+        return []
+    for cur in (d.get("current") or {}).values():
+        if cur.get("status") == "已过期-禁止使用" and cur.get("confirmed") in restored:
+            cur["status"] = "已确认-当前"
+    f.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    try:
+        log = store.state_dir(project) / "upstream-acks.jsonl"
+        with open(log, "a", encoding="utf-8") as out:
+            out.write(json.dumps({"at": now, "auto": True, "assets": new_rel,
+                                  "restored": restored}, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+    _all_drop()
+    return restored
+
+
+def ack_many(project: Path, paths: list) -> dict:
+    """批量认可上游：把给定成果的依赖指到最新确认版，能恢复的恢复为已确认-当前。
+
+    只改登记表的依赖指向与状态，不动文件内容/sha/审批记录；每份成果都写一条审计。
+    """
+    f = project / artifacts.STATE_FILE
+    if not f.exists():
+        raise ValueError("登记表不存在")
+    d = json.loads(f.read_text(encoding="utf-8"))
+    by = {a.get("path"): a for a in (d.get("artifacts") or [])}
+    now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    done, skipped, log_rows = [], [], []
+    for rel in dict.fromkeys(paths or []):
+        rec = by.get(str(rel))
+        if not rec:
+            skipped.append({"path": rel, "reason": "未登记"})
+            continue
+        changes = []
+        after = []
+        for dep in rec.get("depends_on") or []:
+            new = _family_latest(project, dep, require_confirmed=True)
+            after.append(new)
+            if new != dep:
+                changes.append({"from": dep, "to": new})
+        before_status = rec.get("status")
+        if changes:
+            rec["depends_on"] = list(dict.fromkeys(after))
+        restored = False
+        if changes or rec.get("status") == "已过期-禁止使用":
+            rec["ackedAt"] = now
+            restored = _restore_status_after_ack(project, rec, rec.get("depends_on") or [], d)
+        if not changes and not restored and rec.get("status") == before_status:
+            skipped.append({"path": rec.get("path"), "reason": "依赖已是最新"})
+            continue
+        done.append({"path": rec.get("path"), "changes": changes,
+                     "restored": bool(restored), "status": rec.get("status")})
+        log_rows.append({"at": now, "path": rec.get("path"), "changes": changes})
+    if not done:
+        return {"ok": True, "acked": [], "skipped": skipped}
+    f.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    try:
+        log = store.state_dir(project) / "upstream-acks.jsonl"
+        with open(log, "a", encoding="utf-8") as out:
+            for row in log_rows:
+                out.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+    _all_drop()
+    return {"ok": True, "acked": done, "skipped": skipped}
+
+
 def confirm_path(project: Path, path: str):
     """确认任意已登记且 current.draft 指向它的成果；不要求它属于 01–09b 卡。"""
     rel = str(path)
@@ -1406,8 +1650,17 @@ def confirm_path(project: Path, path: str):
                 companion = zh
             except Exception:
                 pass
-    return {"ok": True, "path": rel, "output": out,
-            "kind": rec.get("kind"), "scope": rec.get("scope"), "companion": companion}
+    res = {"ok": True, "path": rel, "output": out,
+           "kind": rec.get("kind"), "scope": rec.get("scope"), "companion": companion}
+    if ASSET_DOC_RE.match(rel):
+        # 资产总表换版：只把「用到的图没变」的成果自动恢复，剩下仍要重跑
+        try:
+            auto = repair_after_assets_bump(project, rel)
+            if auto:
+                res["autoRestored"] = auto
+        except Exception:
+            pass
+    return res
 
 
 def confirm(project: Path, step_key: str, scene: str = "N001", path: str = None, episode: str = None):
