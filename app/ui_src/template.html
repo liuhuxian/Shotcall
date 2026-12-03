@@ -3499,7 +3499,13 @@ function sStageBody(no){
         : (stale
             ? `<button class="btn ghost" style="font-size:11px;padding:3px 9px;border-color:var(--warn);color:var(--warn)"
                  title="把依赖改成上游最新版本，文件内容与确认状态都不变" onclick="ackUpstream('${st.no}','${esc(a.path)}')">认可上游更新</button>`
-            : `<span class="dim" style="font-size:11px">${a.confirmedAt?esc(String(a.confirmedAt).slice(0,16)):''}</span>`)}</td>
+            : (a.statusText==='已过期-禁止使用'
+                ? `<div style="display:flex;gap:5px;align-items:center;justify-content:flex-end;flex-wrap:wrap">
+                     <span class="dim" style="font-size:10px">上游换了新版，需重新认可</span>
+                     <button class="btn ghost" style="font-size:11px;padding:3px 9px;border-color:var(--warn);color:var(--warn)"
+                       title="内容没改，只是上游换了版本；认可后恢复为已确认-当前"
+                       onclick="ackUpstream('${st.no}','${esc(a.path)}')">重新认可</button></div>`
+                : `<span class="dim" style="font-size:11px">${a.confirmedAt?esc(String(a.confirmedAt).slice(0,16)):''}</span>`))}</td>
     </tr>`;
   }).join("");
 

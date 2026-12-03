@@ -1108,6 +1108,46 @@ def _family_latest(project: Path, dep_path: str) -> str:
     return best
 
 
+def _file_unchanged(project: Path, rec: dict) -> bool:
+    p = project / rec.get("path", "")
+    if not p.is_file():
+        return False
+    want = rec.get("sha256")
+    if not want:
+        return True
+    import hashlib
+    return hashlib.sha256(p.read_bytes()).hexdigest() == want
+
+
+def _restore_status_after_ack(project: Path, rec: dict, deps: list, data: dict) -> bool:
+    """上游认可后把状态恢复成「已确认-当前」，前提是真的可以确认。"""
+    if rec.get("status") != "已过期-禁止使用":
+        return False
+    if not _file_unchanged(project, rec):
+        rec["stale_reason"] = "文件内容已改动，需重新确认"
+        return False
+    by_path = {a.get("path"): a for a in (data.get("artifacts") or [])}
+    bad = []
+    for dep in deps:
+        drec = by_path.get(dep)
+        if drec is None:
+            bad.append(f"{dep}（未登记）")
+        elif drec.get("status") != "已确认-当前":
+            bad.append(f"{dep}（{drec.get('status')}）")
+        elif not _file_unchanged(project, drec):
+            bad.append(f"{dep}（内容已改动）")
+    if bad:
+        rec["stale_reason"] = "上游尚未确认：" + "；".join(bad[:3])
+        return False
+    rec["status"] = "已确认-当前"
+    rec.pop("stale_reason", None)
+    key = "::".join([rec.get("kind", ""), rec.get("scope", ""), rec.get("model", "")])
+    cur = (data.get("current") or {}).get(key) or {}
+    if cur.get("confirmed") == rec.get("path") or cur.get("draft") == rec.get("path"):
+        cur["status"] = "已确认-当前"
+    return True
+
+
 def ack_upstream(project: Path, step_key: str, scene: str = "N001", path: str = None,
                  episode: str = None):
     """认可上游更新：把这份成果的 depends_on 改成上游当前最新版，保持原有确认状态。
@@ -1142,11 +1182,27 @@ def ack_upstream(project: Path, step_key: str, scene: str = "N001", path: str = 
         if new != dep:
             changes.append({"from": dep, "to": new})
     if not changes:
+        # 依赖已经指向新版，但状态可能还没回正（这是它一直卡在过期的原因）
+        restored = _restore_status_after_ack(project, rec, rec.get("depends_on") or [], d)
+        if restored:
+            rec["ackedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+            f.write_text(_json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+            _all_drop()
+            return {"ok": True, "path": rel, "changes": [],
+                    "note": "依赖已是最新，已把状态恢复为已确认-当前"}
         return {"ok": True, "path": rel, "changes": [], "note": "依赖已经是最新，无需改动"}
 
     rec["depends_on"] = list(dict.fromkeys(after))
     rec["ackedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+
+    # 认可上游 = 用新版上游重新核对过，状态要回到「已确认-当前」。
+    # 以前只改 depends_on 不清状态，成果会永远停在「已过期-禁止使用」，
+    # 而且 confirm 又要求状态是草稿，于是彻底卡死。
+    restored = _restore_status_after_ack(project, rec, after, d)
+
     f.write_text(_json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    if restored:
+        changes.append({"from": "(已过期-禁止使用)", "to": "已确认-当前"})
 
     log = store.state_dir(project) / "upstream-acks.jsonl"
     with open(log, "a", encoding="utf-8") as out:
