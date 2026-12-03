@@ -82,13 +82,18 @@ def main() -> int:
     story_md = Path(args.storyboard).resolve()
 
     import assetsdb
+    import unitslib
 
     ok, bad, warn = [], [], []
 
     def chk(name, cond, detail=""):
         (ok if cond else bad).append(name + (f"  ← {detail}" if not cond and detail else ""))
 
-    header, rows = parse_units(units_md.read_text(encoding="utf-8"))
+    try:
+        header, rows = parse_units(units_md.read_text(encoding="utf-8"))
+    except Exception as e:            # unitslib.UnitsError：表本身有问题，直接报
+        print(f"✗ {e}", file=sys.stderr)
+        return 1
     for f in FIELDS:
         chk(f"表头有「{f}」", any(k.startswith(f) for k in header))
 
@@ -147,7 +152,7 @@ def main() -> int:
                     warn.append(f"{uid} {col} 待补：{seg}")
                     continue
                 for aid in split_ids(seg):
-                    rec = bindings.get(aid) or bindings.get(aid.split("／")[0]) or {}
+                    rec = unitslib.binding_for(bindings, aid)
                     img = (rec.get("image") or "").strip()
                     chk(f"{uid} 资产 {aid} 有绑定图",
                         bool(img) and (project / img).is_file(), img or "无")

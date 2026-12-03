@@ -16,6 +16,7 @@ from pathlib import Path
 
 import artifacts
 import store
+import unitslib
 
 VER = re.compile(r"-v(\d{3})(?:-\d+)?\.(?:md|json|txt|ya?ml)$")
 
@@ -212,6 +213,8 @@ def _prompt_09():
 - 单元数、单元 id、内部镜号、切点、时长、帧数，全部照抄 units 文件
 - 不得重排切点、不得改台词、不得增减单元
 - 单元内部有切点的，按时间轴在正文里写清切点时刻与切后内容
+- 每个单元的标题行固定写成 `### U001｜7.291667秒｜SC01-S010｜175帧`
+  （单元 id｜时长秒｜内部镜号｜帧数，全部照抄 units）；登记时按这行核对 id、时长、镜号
 - 声音按 08 声明的四类表达；不得新增未声明的人声或音效
 - units 里写「待补」的素材，照抄为待补，不得替换成现有图或自行编造
 - 参考素材按 storyboard 与 units 写明的资产职责使用；图片按 <Picture n> 顺序
@@ -223,16 +226,51 @@ def _prompt_09():
 1. minimax-h3-{{v}}.md
 2. minimax-h3-{{v}}.zh.md      中文审核稿
 
+文件只写下面四块，顺序固定，不增不减：
+
+# {{SCOPE}} MiniMax H3 视频提示词 · vxxx
+状态：草稿
+
+## 单元提示词
+### U001｜7.291667秒｜SC01-S010｜175帧
+- 内部镜号：...
+- 切点(秒)：...
+- 帧数：...
+- 时长(秒)：...
+- 身份图：...
+- 场景图：...
+- 音色：...
+- 对白：...
+- chainFrom：...
+- 风险顺序：...
+
+```text
+（六段式英文正文）
+```
+
+（每个单元一块；id、时长、镜号、帧数照抄 units，标题就用上面这一行格式）
+
+## 编译核对
+- 单元数 / 总帧数 / 总时长与 units 对照
+- 待补清单（照抄 units）
+- 必须实读的冲突（不超过 3 条；没有就写「无」）
+
+中文审核稿同结构：同样的单元标题，正文换成对应中文；不写说明段落。
+
+写法禁令：
+- 不写「本轮做什么/不做什么」「数据块由谁生成」这类过程话
+- 不写「我核对了/我认为/依据是」这类自述
+- 不复述 units 已写明的规则（chainFrom 默认值、编号规则、待补说明等）
+- 不贴 08 原文，不写与 08 重复的段落
+- 文件里的路径一律用项目相对路径，不写 D:/... 这类本机绝对路径
+- 任何解释性内容只进「## 编译核对」，且每条一行
+
 数据块：不要写。
 导演台在登记这份提示词时，会用 08 的 units 文件自动生成并写入 shotcall-units 块。
 你只负责写到「编译核对」为止；如果文件里已经有旧块，保持原样即可，登记时会被替换。
 
-编译后自检并写进文件末尾：
-- 自动可查：单元数 / 镜号 / 时长 / 帧数与 units 一致；参考图文件存在
-- 必须实读：素材里是谁、几个人、处于什么动作阶段；声音与画面是否矛盾
-
 边界：只做本阶段，不自行确认，不调用生成接口。
-完成后汇报：两个文件的路径与版本、单元清单（时长/帧数）、编译中发现的冲突（如有）。
+完成后在对话里汇报（不要写进文件）：两个文件的路径与版本、单元清单（时长/帧数）、编译中发现的冲突（如有）。
 """
 
 
@@ -303,7 +341,7 @@ STEPS = [
                   output="08-镜头规划/{scene}/asset-needs-{v}.md"),
          ],
          prompt=_prompt_08()),
-    dict(key="09", no="09", stage="09", name="视频提示词", skill="minimax-h3-video-prompts",
+    dict(key="09", no="09", stage="09", name="视频提示词", skill="minimax-h3-prompt-writing",
          kind="09 视频提示词", scope="{scene}",
          pattern=r"^09-镜头与视频提示词/视频提示词/(N\d{3})/minimax-h3(?:-ref2va)?-v(\d{3})(?:-\d+)?\.md$",
          output="09-镜头与视频提示词/视频提示词/{scene}/minimax-h3-{v}.md", deps=["08", "07"],
@@ -487,7 +525,7 @@ def _new_files(project: Path, step, scene=None, episode=None):
     seen = set()
     files = []
     for head in roots:
-        for p in (project / head).rglob("*.md"):
+        for p in _doc_files(project / head):
             if p.is_file() and p not in seen:
                 seen.add(p); files.append(p)
     rows = []
@@ -555,7 +593,7 @@ def _max_disk_ver(project: Path, step, scene=None, episode=None) -> int:
         if head and (project / head).exists() and head not in roots:
             roots.append(head)
     for head in roots:
-        for f in (project / head).rglob("*.md"):
+        for f in _doc_files(project / head):
             rel = str(f.relative_to(project))
             v = _match(step, rel, scene, None, episode)
             if v and v > best:
@@ -583,13 +621,56 @@ def _next_ver(project: Path, step, scene=None, episode=None, pattern=None):
         if head and (project / head).exists() and head not in roots:
             roots.append(head)
     for head in roots:
-        for f in (project / head).rglob("*.md"):
+        for f in _doc_files(project / head):
             rel = str(f.relative_to(project))
             if not re.search(pat, rel):
                 continue
             v = _match(step, rel, scene, None, episode)
             best = max(best, v or 0)
     return best + 1
+
+
+DOC_SUFFIXES = (".md", ".json", ".txt", ".yaml", ".yml")
+
+
+def _doc_files(root: Path):
+    """扫描成果文件：以前只扫 *.md，台账 json 永远发现不了新版本。"""
+    if not root.is_dir():
+        return []
+    out = []
+    for suf in DOC_SUFFIXES:
+        out.extend(root.rglob("*" + suf))
+    return sorted(set(out))
+
+
+def pack_mixed(project: Path, scene: str) -> list:
+    """08 四件套版本是否齐全。返回问题描述（空列表表示配套）。"""
+    dep = BY_KEY.get("08")
+    if not dep:
+        return []
+    by_kind = {}
+    for x in (dep.get("extra") or []):
+        vers = {}
+        for it in _all(project):
+            pth = it.get("path") or ""
+            m = re.search(x["pattern"], pth)
+            if not m or m.group(1) != scene:
+                continue
+            vers[_ver(pth)] = pth
+        if vers:
+            by_kind[x.get("kind") or x.get("label")] = vers
+    if len(by_kind) < 2:
+        return []
+    common = set.intersection(*[set(v) for v in by_kind.values()])
+    if common:
+        chosen = max(common)
+        newer = {k: max(v) for k, v in by_kind.items() if max(v) > chosen}
+        if newer:
+            detail = "、".join(f"{k.split(' ')[-1]} v{v:03d}" for k, v in newer.items())
+            return [f"08 包版本不齐：已按 v{chosen:03d} 取齐，另有 {detail} 未配套（需同版重出）"]
+        return []
+    detail = "、".join(f"{k.split(' ')[-1]} {sorted(v)[-1]:03d}" for k, v in by_kind.items())
+    return [f"08 包版本不齐：{'；'.join(detail)}"]
 
 
 def _inputs(project: Path, step, scene=None, episode=None):
@@ -604,9 +685,12 @@ def _inputs(project: Path, step, scene=None, episode=None):
         a = _latest(project, dep, scene if dep["scope"] == "{scene}" else None, episode=dep_ep)
         if a and a["path"] not in out:
             out.append(a["path"])
-        # 08 的附带产出：各自编号，取同场最新（优先已确认版）；不依赖主产出是否存在
+        # 08 的附带产出：必须取「四个文件都在的同一版」。
+        # 各取最新会把 units-v004 和 storyboard-v003 拼在一起，
+        # 09 是照抄 units 的受约束编译，混版会产出对不上的提示词。
+        picks = {}
         for x in (dep.get("extra") or []):
-            best = None
+            by_ver = {}
             for it in _all(project):
                 pth = it.get("path") or ""
                 m = re.search(x["pattern"], pth)
@@ -614,11 +698,25 @@ def _inputs(project: Path, step, scene=None, episode=None):
                     continue
                 if dep["scope"] == "{scene}" and m.group(1) != scene:
                     continue
-                score = (_ver(pth), 1 if it.get("status") == "已确认-当前" else 0)
-                if best is None or score > best[0]:
-                    best = (score, pth)
-            if best and best[1] not in out:
-                out.append(best[1])
+                ver = _ver(pth)
+                prev = by_ver.get(ver)
+                if prev is None or (1 if _is_confirmed(it) else 0) > prev[0]:
+                    by_ver[ver] = ((1 if _is_confirmed(it) else 0), pth)
+            if by_ver:
+                picks[x.get("kind") or x.get("label") or str(len(picks))] = by_ver
+        if picks:
+            common = set.intersection(*[set(v) for v in picks.values()]) if len(picks) > 1 else set(list(picks.values())[0])
+            if common:
+                ver = max(common)
+                for kind in picks:
+                    pth = picks[kind][ver][1]
+                    if pth not in out:
+                        out.append(pth)
+            else:
+                for kind, by_ver in picks.items():
+                    best = max(by_ver.items(), key=lambda kv: (kv[0], kv[1][0]))
+                    if best[1][1] not in out:
+                        out.append(best[1][1])
     # 额外输入：同场某类文件的最新一版
     for spec in step.get("extra_inputs") or []:
         pat = spec["pattern"]
@@ -762,6 +860,11 @@ def steps_payload(project: Path, scene: str = "N001", episode: str = None):
             "staleDeps": (_stale_index(project).get((a or {}).get("path")) if a else None) or [],
             "outputs": _outputs(project, step_obj, scene, episode),
         })
+    for x in out:
+        if x.get("key") == "09" and scene:
+            mixed = pack_mixed(project, scene)
+            if mixed:
+                x["blocked"] = list(x.get("blocked") or []) + mixed
     # 自身成果的上游过期，也视为没 ready
     for x in out:
         if x["staleDeps"]:
@@ -806,14 +909,10 @@ FORMAT_ENUM = {"MiniMax H3", "Seedance 2.5", "Seedance 2.0"}
 def _headings(txt: str):
     """正文里的单元标题：id -> (时长, 镜号)。
 
-    允许小数秒与附加列，例如 `### U001｜8.00秒｜SH001｜192帧`；
-    统一按"秒"取整，与数据块里的整数 duration 比较。
+    解析规则与生成台共用 unitslib.prompt_units（两种标题写法都认）；
+    没有时长/镜号就记 None/""，由校验报「标题缺少…」，而不是整条静默跳过。
     """
-    out = {}
-    for m in re.finditer(r"^### (U\d{1,3}(?:-[A-Z])?)｜(\d+(?:\.\d+)?)秒｜([^｜\n]+)(?:｜[^\n]*)?",
-                         txt, re.M):
-        out[m.group(1)] = (float(m.group(2)), m.group(3).strip())
-    return out
+    return {u["id"]: (u["seconds"], u["shots"]) for u in unitslib.prompt_units(txt)}
 
 
 def space_table(project: Path, scene: str) -> dict:
@@ -864,12 +963,12 @@ def validate_prompt_file(project: Path, rel: str, scene: str) -> list:
         uid = u.get("id")
         h = heads.get(uid)
         if h:
-            try:
-                ok_dur = abs(float(u.get("duration")) - float(h[0])) <= 0.15   # 一帧≈0.042s，允许取整误差
-            except Exception:
-                ok_dur = False
-            if not ok_dur:
-                problems.append(f"{uid}: duration={u.get('duration')} 与标题 {h[0]} 秒不一致")
+            if h[0] is None:
+                problems.append(f"{uid}: 标题里没有「时长(秒)」，无法核对 duration")
+            else:
+                ok_dur = abs(float(u.get("duration") or 0) - float(h[0])) <= 0.15   # 一帧≈0.042s，允许取整误差
+                if not ok_dur:
+                    problems.append(f"{uid}: duration={u.get('duration')} 与标题 {h[0]} 秒不一致")
             def _short(tokens):
                 """SC01-S010 / S010 / SH001 都归一成 S010。"""
                 out = []
@@ -881,7 +980,9 @@ def validate_prompt_file(project: Path, rel: str, scene: str) -> list:
 
             want_ids = _short([str(x) for x in (u.get("shotIds") or [])])
             head_ids = _short(re.findall(r"[A-Z]{1,2}\d*-?S\d{3}|S\d{3}", h[1] or ""))
-            if want_ids != head_ids:
+            if not head_ids:
+                problems.append(f"{uid}: 标题里没有镜号，无法核对 shotIds")
+            elif want_ids != head_ids:
                 problems.append(f"{uid}: shotIds={u.get('shotIds')} 与标题镜号 {h[1]} 不一致")
         for key in ("referenceImages", "referenceAudios"):
             for pth in u.get(key) or []:
@@ -1096,6 +1197,16 @@ def register(project: Path, step_key: str, scene: str = "N001", path: str = None
     return {"ok": True, "path": rel, "output": out, "companion": companion}
 
 
+def _is_confirmed(rec: dict) -> bool:
+    """成果是否「已确认-当前」。
+
+    _all() 返回的是归一化状态（confirmed），登记表原文是「已确认-当前」；
+    两边都要认，否则会写出永远为假的条件。
+    """
+    return (rec.get("status") in ("confirmed", "已确认-当前")
+            or rec.get("statusText") == "已确认-当前")
+
+
 def _family_latest(project: Path, dep_path: str, require_confirmed: bool = False) -> str:
     """同一家族里版本号最大的已登记文件（没有则返回原路径）。
 
@@ -1109,7 +1220,7 @@ def _family_latest(project: Path, dep_path: str, require_confirmed: bool = False
         f2, v2 = _art.family_of(a.get("path", ""))
         if f2 != fam or v2 <= best_ver:
             continue
-        if require_confirmed and a.get("status") != "已确认-当前":
+        if require_confirmed and not _is_confirmed(a):
             continue
         best, best_ver = a["path"], v2
     return best

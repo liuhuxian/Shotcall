@@ -30,7 +30,11 @@ def main() -> int:
 
     units_md = Path(args.units_md).resolve()
     project = Path(args.project).resolve() if args.project else units_md.parents[1]
-    blk = U.build_block(project, units_md, args.storyboard)
+    try:
+        blk = U.build_block(project, units_md, args.storyboard)
+    except U.UnitsError as e:            # 表/绑定有问题：只报文本，不打 traceback
+        print(f"✗ {e}", file=sys.stderr)
+        return 1
     text = U.normalize(blk)
 
     if args.check:

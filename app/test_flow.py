@@ -38,6 +38,19 @@ def main():
     check("09 只产出提示词", len(s09.get("outputs") or []) == 1,
           [o.get("label") for o in s09.get("outputs") or []])
 
+    p09 = flow._prompt_09()
+    check("09 卡片给出固定文件骨架", all(x in p09 for x in
+          ("## 单元提示词", "## 编译核对", "### U001｜", "写法禁令")), p09[:60])
+    check("09 卡片要求过程说明不进文件",
+          "不写「本轮做什么" in p09 and "完成后在对话里汇报" in p09, "")
+
+    hs = flow._headings(
+        "### U001｜7.291667秒｜SC01-S010｜175帧\n\n"
+        "### U002\n\n- 内部镜号: SC01-S020\n- 时长(秒): 6.583333\n")
+    check("单元标题两种写法都能解析",
+          hs.get("U001") == (7.291667, "SC01-S010") and
+          hs.get("U002") == (6.583333, "SC01-S020"), hs)
+
     src = next(REAL.glob('.agents/skills/*/ai-film-router/scripts/artifact_guard.py')).parent
     p = Path(tempfile.mkdtemp(prefix="flow-test-"))
     (p / "01-概念锚定").mkdir(parents=True)

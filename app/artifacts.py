@@ -43,7 +43,7 @@ def load_registry(project: Path) -> dict:
 
 SKIP_DIRS = ("生成结果", "候选图片", "资产绑定", "历史版本", "工作台", "_develop-work",
              "trailer", "废图", "旧版本", "聊天附件")
-DOC_EXT = (".md",)
+DOC_EXT = (".md", ".json", ".txt", ".yaml", ".yml")
 VERSIONED = __import__("re").compile(r"-v(\d{3})(-\d+)?\.(?:md|json|txt|ya?ml)$")
 
 
@@ -221,6 +221,9 @@ def build(project: Path) -> dict:
 
     for item in known.values():
         item["staleDeps"] = stale_of(item)
+        # 历史版本不再参与「当前成果」的告警（上面的清空会被这行覆盖，必须放后面）
+        if item["status"] == "superseded":
+            item["staleDeps"] = []
 
     arts = sorted(known.values(), key=lambda x: (x["stage"], x["path"]))
     known_versions = {}

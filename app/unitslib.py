@@ -23,6 +23,15 @@ MODEL = "minimax-h3"
 FORMAT = "MiniMax H3"
 
 
+class UnitsError(ValueError):
+    """units 表或资产绑定有问题。
+
+    这里必须是 Exception 子类：服务端登记时会调 build_block，
+    SystemExit 会绕过 except Exception 并把 HTTP 连接直接掐断，
+    前台只能看到 TypeError: Failed to fetch。
+    """
+
+
 def parse_table(md: str) -> tuple[dict, list]:
     """返回 (header_map, rows)；只取第一张单元表。
 
@@ -43,10 +52,10 @@ def parse_table(md: str) -> tuple[dict, list]:
                     break
             break
     if header is None:
-        raise SystemExit("找不到单元表头（需要包含「单元」和「帧数/内部镜号」的表格）")
+        raise UnitsError("找不到单元表头（需要包含「单元」和「帧数/内部镜号」的表格）")
     missing = [c for c in TABLE_COLS if c not in header and c not in ("时长", "风险顺序", "切点")]
     if missing:
-        raise SystemExit("表头缺少列：" + "、".join(missing))
+        raise UnitsError("表头缺少列：" + "、".join(missing))
 
     rows = []
     for line in rest:
@@ -55,7 +64,7 @@ def parse_table(md: str) -> tuple[dict, list]:
             continue
         rows.append({name: (cells[idx] if idx < len(cells) else "") for name, idx in header.items()})
     if not rows:
-        raise SystemExit("表头之后没有找到 U 开头的单元行")
+        raise UnitsError("表头之后没有找到 U 开头的单元行")
     return header, rows
 
 
@@ -67,6 +76,41 @@ def cell(row: dict, name: str) -> str:
         if k.startswith(name):
             return v
     return ""
+
+
+PROMPT_HEAD_RE = re.compile(r"^### (U\d{1,3}(?:-[A-Z])?)(.*)$", re.M)
+
+
+def prompt_units(txt: str) -> list:
+    """解析 09 提示词正文里的单元块（流程校验与生成台共用同一套解析）。
+
+    标题两种写法都认：
+      `### U001｜7.291667秒｜SC01-S010｜175帧`（契约示例）
+      `### U001` + 下面 `- 内部镜号: …` / `- 时长(秒): …` 列表（实际交付里常见）
+    返回 [{id, seconds, shots, body, prompt}]；prompt 取块内第一个 ```text。
+    """
+    hits = list(PROMPT_HEAD_RE.finditer(txt))
+    out = []
+    for i, m in enumerate(hits):
+        uid, tail = m.group(1), m.group(2)
+        end = hits[i + 1].start() if i + 1 < len(hits) else len(txt)
+        body = txt[m.end():end]
+        seconds, shots = None, ""
+        inline = re.match(r"\s*｜\s*(\d+(?:\.\d+)?)\s*秒\s*｜\s*([^｜\n]+)", tail)
+        if inline:
+            seconds, shots = float(inline.group(1)), inline.group(2).strip()
+        else:
+            d = re.search(r"^-\s*时长\(秒\)\s*[:：]\s*(\d+(?:\.\d+)?)", body, re.M)
+            s = re.search(r"^-\s*内部镜号\s*[:：]\s*(.+)$", body, re.M)
+            if d:
+                seconds = float(d.group(1))
+            if s:
+                shots = s.group(1).strip()
+        pm = re.search(r"```text\n(.*?)```", body, re.S)
+        out.append({"id": uid, "seconds": seconds, "shots": shots, "body": body,
+                    "prompt": (pm.group(1).strip() if pm else "")})
+    return out
+
 
 
 PENDING = "待补"
@@ -90,25 +134,42 @@ def load_voices(project: Path) -> dict:
     return {}
 
 
+def asset_short_id(aid: str) -> str:
+    """复合写法归一成状态 ID：L02--L02-A / C01／C01-A → 后者。"""
+    return (aid or "").split("--")[-1].split("／")[-1].strip()
+
+
+def binding_for(bindings: dict, aid: str) -> dict:
+    """按资产 ID 取绑定；bindings 里短 ID 是主键（见 assetsdb.parse_bindings）。
+
+    08 的 units 表会出现「稳定ID--状态ID」的复合写法（如 L02--L02-A），
+    不能只按原文查，否则明明绑了图也会被当成没绑。
+    """
+    for key in (aid, asset_short_id(aid), (aid or "").split("／")[0]):
+        if key and key in bindings:
+            return bindings[key]
+    return {}
+
+
 def resolve_image(project: Path, aid: str, bindings: dict) -> str:
-    rec = bindings.get(aid) or bindings.get(aid.split("／")[0]) or {}
+    rec = binding_for(bindings, aid)
     img = (rec.get("image") or "").strip()
     if not img:
-        raise SystemExit(f"资产 {aid} 没有绑定图；先在资产页绑定，或在 units 表里换成有图的资产")
+        raise UnitsError(f"资产 {aid} 没有绑定图；先在资产页绑定，或在 units 表里换成有图的资产")
     if not (project / img).is_file():
-        raise SystemExit(f"资产 {aid} 的绑定文件不存在：{img}")
+        raise UnitsError(f"资产 {aid} 的绑定文件不存在：{img}")
     return img
 
 
 def resolve_voice(project: Path, aid: str, voices: dict, names: dict = None) -> str:
     if "/" in aid:                       # 直接写路径
         if not (project / aid).is_file():
-            raise SystemExit(f"音色文件不存在：{aid}")
+            raise UnitsError(f"音色文件不存在：{aid}")
         return aid
     hit = voices.get(aid) or voices.get(aid.split("／")[0])
     if hit:
         if not (project / hit).is_file():
-            raise SystemExit(f"音色映射指向的文件不存在：{hit}")
+            raise UnitsError(f"音色映射指向的文件不存在：{hit}")
         return hit
     # 约定回退：资产名里的角色名 + "音色参考.wav"
     name = ((names or {}).get(aid) or "").split("·")[0].strip()
@@ -117,22 +178,37 @@ def resolve_voice(project: Path, aid: str, voices: dict, names: dict = None) -> 
         if (project / cand).is_file():
             print(f"[提示] {aid} 未配置 voices.json，按命名约定解析为 {cand}", file=sys.stderr)
             return cand
-    raise SystemExit(f"音色 {aid} 无法解析：请在 00-项目管理/工作台/voices.json 里写 {{\"{aid}\": \"路径.wav\"}}")
+    raise UnitsError(f"音色 {aid} 无法解析：请在 00-项目管理/工作台/voices.json 里写 {{\"{aid}\": \"路径.wav\"}}")
 
 
 def role_of(aid: str) -> str:
     return "identity" if aid.upper().startswith("C") else "scene"
 
 
-def find_storyboard(scene_dir: Path, explicit: str = None):
+def _file_version(name: str) -> int:
+    m = re.search(r"-v(\d{3})(?:-\d+)?", name)
+    return int(m.group(1)) if m else 0
+
+
+def find_storyboard(scene_dir: Path, explicit: str = None, prefer: str = None):
     """只在同目录找 storyboard；跨目录时用 --storyboard 显式指定。
 
     不做 rglob：units 文件若在临时目录，上级可能是根目录，会扫全盘。
+    默认取最新版；给了 prefer（units 文件名）时优先同版本，
+    否则数据块会把 units-v003 指到 storyboard-v002，登记时被判「指向旧版本」。
     """
     if explicit:
         return Path(explicit).resolve()
-    hits = sorted(scene_dir.glob("storyboard-v*.md"))
-    return hits[0] if hits else None
+    hits = sorted(scene_dir.glob("storyboard-v*.md"),
+                  key=lambda p: (_file_version(p.name), p.stat().st_mtime))
+    if not hits:
+        return None
+    want = _file_version(prefer) if prefer else 0
+    if want:
+        same = [h for h in hits if _file_version(h.name) == want]
+        if same:
+            return same[-1]
+    return hits[-1]
 
 
 def build_block(project: Path, md_path: Path, storyboard_hint: str = None) -> dict:
@@ -149,7 +225,7 @@ def build_block(project: Path, md_path: Path, storyboard_hint: str = None) -> di
         names = {}
 
     scene_dir = md_path.parent
-    storyboard = find_storyboard(scene_dir, storyboard_hint)
+    storyboard = find_storyboard(scene_dir, storyboard_hint, md_path.name)
     def rel(p: Path) -> str:
         try:
             return str(p.relative_to(project))
@@ -232,7 +308,7 @@ def build_block(project: Path, md_path: Path, storyboard_hint: str = None) -> di
         })
 
     if errors:
-        raise SystemExit("units 表有问题：\n  " + "\n  ".join(errors))
+        raise UnitsError("units 表有问题：\n  " + "\n  ".join(errors))
     total = sum(u["duration"] for u in units)
     print(f"[units] {len(units)} 个单元，合计 {round(total,3)} 秒", file=sys.stderr)
     return {"schemaVersion": 1, "units": units}

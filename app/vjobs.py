@@ -215,6 +215,8 @@ def _prompt_files(d: Path) -> list:
     seen, out = set(), []
     for pat in ("minimax-h3-ref2va*.md", "minimax-h3-v*.md"):
         for f in sorted(d.glob(pat)):
+            if f.name.endswith(".zh.md"):      # 中文审核稿不是可生成的提示词版本
+                continue
             m = re.search(r"-v(\d{3})(?:-\d+)?\.md$", f.name)
             key = int(m.group(1)) if m else 0
             if key in seen:
@@ -373,18 +375,15 @@ def parse_units(project: Path, scene: str) -> list:
     if not f:
         return []
     txt = f.read_text(encoding="utf-8")
+    import unitslib
+    # 与流程页共用一套标题解析：管道式与「### U001 + 列表」两种写法都认
+    block, _err = shots_block(txt)
+    dur_by = {u.get("id"): u.get("duration") for u in (block or []) if isinstance(u, dict)}
     out = []
-    # 标题格式允许小数秒与附加列，例如：### U001｜8.00秒｜SH001｜192帧
-    for m in re.finditer(r"^### (U\d{1,3}(?:-[A-Z])?)｜(\d+(?:\.\d+)?)秒｜([^｜\n]+)(?:｜[^\n]*)?\n(.*?)(?=^### |\Z)",
-                         txt, re.S | re.M):
-        body = m.group(4)
-        pm = re.search(r"```text\n(.*?)```", body, re.S)
-        out.append({
-            "id": m.group(1), "seconds": float(m.group(2)),
-            "shots": m.group(3).strip(),
-            "prompt": (pm.group(1).strip() if pm else ""),
-            "source": f.name,
-        })
+    for h in unitslib.prompt_units(txt):
+        secs = h["seconds"] if h["seconds"] is not None else dur_by.get(h["id"])
+        out.append({"id": h["id"], "seconds": secs, "shots": h["shots"],
+                    "prompt": h["prompt"], "source": f.name})
     sync = parse_sync_refs(project, scene)
     try:
         import assetsdb
