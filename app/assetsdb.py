@@ -698,7 +698,7 @@ def build(project: Path) -> dict:
              or short.get(base) or short.get(base + "-A"))
         a["binding"] = b
         a["bound"] = bool(b and b.get("exists"))
-        a["prompt"] = prompts.get(a["id"]) or ""
+        a["prompt"] = prompts.get(a["id"]) or (a.get("prompt") or "")
         a["promptSource"] = prompt_sources.get(a["id"]) or ""
         a["promptFallback"] = (not a["prompt"]) or (a["prompt"] == (descriptors.get(a["id"]) or ""))
         a["descriptor"] = descriptors.get(a["id"]) or a.get("descriptor") or ""

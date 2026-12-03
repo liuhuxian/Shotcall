@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import time
+import uuid
 from pathlib import Path
 
 STATE = "制作运行/素材需求.json"
@@ -60,8 +62,15 @@ def _norm(s: str) -> str:
     return s.lower()
 
 
-def fingerprint(scene: str, typ: str, title: str, missing: str, serves: str, inherit: str) -> str:
-    key = "|".join([scene, typ, _norm(title), _norm(missing)[:40], _norm(serves)[:30], _norm(inherit)[:30]])
+def fingerprint(scene: str, typ: str, title: str, missing: str, serves: str, inherit: str,
+                prompt: str = "", impact: str = "") -> str:
+    """内容指纹：继承关系与提示词都要算进去。
+
+    只取前几十个字会把「继承L02-A晨景」→「继承L02-B夜景」当成同一条需求，
+    旧的采纳决定和旧提示词就被静默继承了。
+    """
+    key = "|".join([scene, typ, _norm(title), _norm(missing), _norm(serves),
+                    _norm(inherit), _norm(prompt), _norm(impact)])
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
 
 
@@ -126,7 +135,8 @@ def parse_file(md_path: Path) -> list:
         title = card.get("title") or missing
         out.append({
             "id": nid,
-            "fingerprint": fingerprint(md_path.parent.name, typ, title, missing, serves_text, inherit),
+            "fingerprint": fingerprint(md_path.parent.name, typ, title, missing, serves_text, inherit,
+                                       prompt, impact),
             "title": title,
             "type": typ, "typeRaw": typ_raw,
             "missing": missing, "serves": serves, "servesText": serves_text,
@@ -139,15 +149,27 @@ def parse_file(md_path: Path) -> list:
 
 
 def _suggest_checks(inherit: str, impact: str) -> list:
-    """把「需继承」拆成可勾选项；只用分号/句号切，不按标点碎片化。"""
+    """把「需继承」拆成可判定的勾选项。
+
+    一条里塞 5 个事实（"二层楼面、左西梯、右东梯、中央内栏、右缘教室门"）
+    作者只能整体打勾，等于没核。所以长句再按顿号拆。
+    """
     out = []
     for seg in re.split(r"[；;。]", inherit or ""):
-        seg = seg.strip(" ，,、")
-        if 8 <= len(seg) <= 90:
+        seg = seg.strip(" ，,。")
+        if not seg:
+            continue
+        parts = [x.strip(" ，,") for x in re.split(r"、", seg)]
+        if len(parts) >= 3 and len(seg) > 30:
+            for x in parts:
+                # 短词也得留：斜梯底 / 方柱 / 低门槛 正是要核的空间事实
+                if 2 <= len(x) <= 60:
+                    out.append({"item": x, "done": False, "must": True})
+        elif 6 <= len(seg) <= 90:
             out.append({"item": seg, "done": False, "must": True})
     if not out and inherit:
         out.append({"item": inherit[:90], "done": False, "must": True})
-    return out[:6]
+    return out[:10]
 
 
 def latest(project: Path, scene_dir: Path):
@@ -187,10 +209,18 @@ def load_state(project: Path) -> dict:
 
 
 def save_state(project: Path, data: dict) -> None:
+    """原子写 + 加锁：两个窗口同时改，后写不会把先写覆盖掉。"""
+    import fcntl
     f = project / STATE
     f.parent.mkdir(parents=True, exist_ok=True)
     data["updated"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-    f.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    lock = f.with_suffix(".lock")
+    with open(lock, "w") as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        tmp = f.with_name(f.name + f".tmp.{uuid.uuid4().hex[:6]}")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, f)
+        fcntl.flock(lf, fcntl.LOCK_UN)
 
 
 def derive_status(rec: dict) -> str:
@@ -206,9 +236,11 @@ def derive_status(rec: dict) -> str:
         if rec.get("hold"):
             return S_HOLD
         return S_PENDING
+    # 顺序：回填 > 核对 > 绑定 > 候选 > 出图
+    # 核对必须在绑定之后才算数（先勾后绑会让状态撒谎）
     if all(s.get("backfilled") for s in slots):
         return S_DONE
-    if all(s.get("checked") for s in slots):
+    if all(s.get("checked") and s.get("bound") for s in slots):
         return S_BACKFILL
     if all(s.get("bound") for s in slots):
         return S_CHECK
@@ -217,12 +249,46 @@ def derive_status(rec: dict) -> str:
     return S_MAKE
 
 
+def _migrate(scene: str, saved: dict, needs: list) -> dict:
+    """指纹规则升级或小改文字后，把旧记录按「标题+类型」并到新需求上。
+
+    只搬运，不改决定；搬过来的记录会带 migratedFrom，界面上能看见。
+    """
+    fps = {n["fingerprint"] for n in needs}
+    titles = {(n["title"], n["type"]) for n in needs}
+    out = dict(saved)
+    for fp, rec in list(saved.items()):
+        if fp.startswith("__") or fp in fps:
+            continue
+        slots = rec.get("slots") or []
+        hit = None
+        for s in slots:
+            lab = str(s.get("label") or "").strip()
+            for n in needs:
+                if lab and lab == n["title"] and n["fingerprint"] not in out:
+                    hit = n
+                    break
+            if hit:
+                break
+        if hit:
+            moved = dict(rec)
+            moved["migratedFrom"] = fp
+            out[hit["fingerprint"]] = moved
+            out.pop(fp, None)
+    return out
+
+
 def merged(project: Path) -> list:
     st = load_state(project)
     out = []
     for sc in scan(project):
         sid = sc["scene"]
         saved = st["scenes"].setdefault(sid, {})
+        before = set(saved.keys())
+        saved = _migrate(sid, saved, sc["needs"])
+        st["scenes"][sid] = saved
+        if set(saved.keys()) != before:
+            save_state(project, st)
         items = []
         for n in sc["needs"]:
             rec = saved.get(n["fingerprint"])
@@ -237,7 +303,8 @@ def merged(project: Path) -> list:
             n2["hold"] = rec.get("hold") or ""
             n2["replacedBy"] = rec.get("replacedBy") or ""
             n2["slots"] = rec.get("slots") or []
-            n2["stale"] = bool(rec) and rec.get("sourceSha") not in (None, sc["sha"])
+            src_sha = rec.get("sourceSha") or ""
+            n2["stale"] = bool(src_sha) and src_sha != sc["sha"]
             done = {c.get("item"): c for c in (rec.get("checks") or [])}
             for c in n2["checks"]:
                 if c["item"] in done:
@@ -246,9 +313,16 @@ def merged(project: Path) -> list:
             items.append(n2)
         # 新版不再提出、但旧记录仍开着的：标失效
         stale_keys = [k for k in saved if k not in {n["fingerprint"] for n in sc["needs"]}]
-        ghost = [{"fp": k, **v, "ghost": True} for k, v in ((k, saved[k]) for k in stale_keys)]
-        for g in ghost:
-            g["status"] = S_VOID if not (g.get("slots") or []) else derive_status(g)
+        ghost = []
+        for k in stale_keys:
+            g = {"fp": k, **saved[k], "ghost": True}
+            g["status"] = S_VOID
+            ghost.append(g)
+        # 版本倒退（最新版被改名/删除）不能静默回落旧版
+        last_ver = saved.get("__version__") or ""
+        downgraded = bool(last_ver) and last_ver > sc["version"]
+        if sc["version"]:
+            saved["__version__"] = max(last_ver, sc["version"]) if last_ver else sc["version"]
         out.append({"scene": sid, "source": sc["source"], "version": sc["version"],
                     "sha": sc["sha"], "needs": items, "ghosts": ghost})
     return out
@@ -306,6 +380,13 @@ def next_asset_id(project: Path, kind: str) -> str:
     return f"{prefix}99{suffix}"
 
 
+def _doc_sha(project: Path, scene: str) -> str:
+    for sc in scan(project):
+        if sc["scene"] == scene:
+            return sc["sha"]
+    return ""
+
+
 def build_workorder(project: Path, scene: str, fp: str, kind: str,
                     asset_id: str = "", label: str = "", scenes: list = None) -> dict:
     """采纳的原子动作：建槽 + 提示词 + 核对项 + 目标单元。"""
@@ -322,6 +403,7 @@ def build_workorder(project: Path, scene: str, fp: str, kind: str,
     kind = kind or need.get("type") or "extra"
 
     # 已经有人为这条需求建过同名资产（例如作者自己出过图）→ 直接复用，不另起新号
+    asset_id_forced = bool(asset_id)
     if not asset_id:
         try:
             import assetsdb
@@ -358,9 +440,11 @@ def build_workorder(project: Path, scene: str, fp: str, kind: str,
         "promptDraft": (need["prompt"] and "full") or ("descriptor" if need["descriptor"] else "missing"),
         "refsText": need["refsText"],
         "serves": need["serves"],
-        "checks": [dict(c) for c in need["checks"]],
+        "checks": [dict(c) for c in need["checks"]] or \
+                  [{"item": "已确认本需求无需继承特定空间或身份事实", "done": False, "must": True}],
         "sourceNeed": need["id"],
         "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "bound": False, "checked": False, "backfilled": False, "candidates": 0,
     }
     if kind == "voice":
@@ -368,10 +452,13 @@ def build_workorder(project: Path, scene: str, fp: str, kind: str,
         slot["prompt"] = ""
     rec = _rec(project, scene, fp)
     slots = rec.setdefault("slots", [])
+    if slots and not asset_id_forced:
+        # 已经建过槽：重复采纳应返回原槽，不要每次发新号
+        return {"slot": slots[0], "record": rec, "existing": True}
     if not any(s.get("assetId") == asset_id for s in slots):
         slots.append(slot)
     rec["decision"] = "accept"
-    rec["sourceSha"] = rec.get("sourceSha") or ""
+    rec["sourceSha"] = rec.get("sourceSha") or _doc_sha(project, scene)
     rec["status"] = derive_status(rec)
     st = load_state(project)
     st["scenes"].setdefault(scene, {})[fp] = rec
@@ -379,48 +466,112 @@ def build_workorder(project: Path, scene: str, fp: str, kind: str,
     return {"slot": slot, "record": rec}
 
 
-def sync_slots(project: Path) -> dict:
-    """把槽的绑定/候选状态对齐到资产事实，并回填校验。
+def gen_checks_for(project: Path, scene: str, fp: str) -> list:
+    """该需求在当前版文档里的核对项（槽要跟它对齐）。"""
+    for sc in scan(project):
+        if sc["scene"] != scene:
+            continue
+        for n in sc["needs"]:
+            if n["fingerprint"] == fp:
+                return [c["item"] for c in n["checks"]]
+    return []
 
-    - bound：该资产当前有绑定图（或音色有绑定）
-    - candidates：候选目录里的图数
-    - backfilled：当前 08 版不再引用该需求的「待补」
+
+def sync_slots(project: Path) -> dict:
+    """把槽的绑定/候选/回填对齐到资产事实。
+
+    回填不再看「标题消失」——那会把标错 ID、写成「—」都算完成。
+    只有 units 的目标列里真的出现了这个资产 ID，才算回填。
+    绑定版本一变，核对自动失效（核对结论挂在那一版图上）。
     """
     import assetsdb
-    changed = {"bound": 0, "backfilled": 0}
+    changed = {"bound": 0, "backfilled": 0, "invalidated": 0}
     try:
         amap = {str(a.get("id", "")).split("／")[0]: a
                 for a in assetsdb.build(project).get("assets") or []}
     except Exception:
         amap = {}
-    pending_now = pending_references(project)
     st = load_state(project)
     for scene, recs in (st.get("scenes") or {}).items():
+        cols = unit_columns(project, scene)
         for fp, rec in recs.items():
             for s in rec.get("slots") or []:
                 aid = str(s.get("assetId") or "")
+                need_id = str(s.get("sourceNeed") or "")
                 a = amap.get(aid) or {}
                 b = a.get("binding") or {}
-                bound = bool((b.get("image") or "").strip()) or (a.get("type") == "voice" and b.get("version"))
+
+                # 核对项跟着需求走：需求文档改了核对项，槽不能停在旧项上
+                cur = gen_checks_for(project, scene, fp)
+                if cur:
+                    old_done = {c.get("item"): bool(c.get("done")) for c in (s.get("checks") or [])}
+                    s["checks"] = [{"item": i, "done": old_done.get(i, False), "must": True} for i in cur]
+
+                # 绑定事实
+                bound = bool((b.get("image") or "").strip()) or \
+                        (a.get("type") == "voice" and bool(b.get("version")))
                 if bound != bool(s.get("bound")):
                     s["bound"] = bound
                     changed["bound"] += 1
-                # 候选数
+
+                # 绑定版本变了 → 核对失效
+                ver = str(b.get("version") or "")
+                if s.get("checked") and s.get("checkedBinding") and ver != s.get("checkedBinding"):
+                    s["checked"] = False
+                    s["checkedBinding"] = ""
+                    s["backfilled"] = False
+                    changed["invalidated"] += 1
+
+                # 候选（只算建槽之后新增的）
                 d = project / "07-图像资产/候选图片" / aid
                 if d.is_dir():
-                    imgs = [f for f in d.iterdir() if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")]
-                    s["candidates"] = len(imgs)
-                # 回填：当前 08 版不再有待补引用该需求
-                title = str(s.get("label") or "").strip()
-                still = any(title and title in ref for ref in pending_now)
-                if not still and bound and s.get("checked") and not s.get("backfilled"):
-                    s["backfilled"] = True
+                    since = s.get("createdAt") or s.get("at") or ""
+                    n_new = 0
+                    for f in d.iterdir():
+                        if f.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+                            continue
+                        if not since:
+                            n_new += 1
+                            continue
+                        try:
+                            import datetime as _dt
+                            mt = _dt.datetime.fromtimestamp(f.stat().st_mtime).strftime("%Y-%m-%dT%H:%M:%S")
+                        except Exception:
+                            n_new += 1
+                            continue
+                        if mt >= since:
+                            n_new += 1
+                    s["candidates"] = n_new
+
+                # 回填：目标列里必须出现这个资产 ID，且该需求的待补不能还在
+                info = ref_state(cols, aid, need_id, str(s.get("label") or ""))
+                s["refState"] = info  # filled / pending / none
+                ok = (info == "filled") and bool(s.get("checked")) and bound
+                if ok != bool(s.get("backfilled")):
+                    s["backfilled"] = ok
                     changed["backfilled"] += 1
-                elif still and s.get("backfilled"):
-                    s["backfilled"] = False
             rec["status"] = derive_status(rec)
     save_state(project, st)
     return changed
+
+
+def ref_state(cols: dict, asset_id: str, need_id: str, label: str) -> str:
+    """units 里这条需求的落位情况：filled / pending / none。"""
+    if not cols:
+        return "none"
+    still_pending = False
+    filled = False
+    for cols_of_unit in cols.values():
+        for col, v in cols_of_unit.items():
+            if asset_id and asset_id in v.get("ids", []):
+                filled = True
+            for pd in v.get("pending", []):
+                if (need_id and pd.get("need") == need_id) or \
+                   (label and label and pd.get("title") == label):
+                    still_pending = True
+    if still_pending:
+        return "pending"
+    return "filled" if filled else "none"
 
 
 def pending_references(project: Path) -> list:
@@ -461,6 +612,16 @@ def check_slot(project: Path, scene: str, fp: str, asset_id: str, item: str, don
         checks.append({"item": item, "done": bool(done), "must": True})
     must_all = all((c.get("done") for c in checks if c.get("must", True)))
     slot["checked"] = bool(must_all and checks)
+    if slot["checked"]:
+        # 核对结论挂在这一版绑定图上；换图即失效
+        try:
+            import assetsdb
+            a = next((x for x in assetsdb.build(project).get("assets") or []
+                      if str(x.get("id", "")).split("／")[0] == asset_id), {})
+            slot["checkedBinding"] = str((a.get("binding") or {}).get("version") or "")
+        except Exception:
+            slot["checkedBinding"] = ""
+        slot["checkedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     rec["status"] = derive_status(rec)
     save_state(project, st)
     return {"slot": slot, "record": rec}
@@ -473,6 +634,85 @@ def need_of(project: Path, scene: str, fp: str) -> dict:
                 if n["fp"] == fp:
                     return n
     return {}
+
+
+def unit_columns(project: Path, scene: str) -> dict:
+    """{unit: {身份图: {ids, pending}, 场景图: {...}, 音色: {...}}}"""
+    import unitslib as U
+    d = project / PLAN_DIR / scene
+    md = None
+    for f in sorted(d.glob("units-v*.md")):
+        md = f
+    if md is None:
+        return {}
+    try:
+        header, rows = U.parse_table(md.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    out = {}
+    for r in rows:
+        uid = U.cell(r, "单元").strip()
+        cols = {}
+        for col in ("身份图", "场景图", "音色"):
+            raw = U.cell(r, col) or ""
+            ids = [a for a in re.findall(r"[A-Z]\d{2}-[A-Za-z]", raw)]
+            pend = []
+            for seg in re.split(r"[；;]", raw):
+                if "待补" in seg:
+                    m = re.search(r"待补（?(AN\d+)?\s*([^）)]*)", seg.strip())
+                    pend.append({"need": (m.group(1) if m else ""), "title": (m.group(2) if m else "").strip()})
+            cols[col] = {"ids": ids, "pending": pend}
+        out[uid] = cols
+    return out
+
+
+def latest_units_file(project: Path, scene: str) -> str:
+    d = project / PLAN_DIR / scene
+    hits = sorted(d.glob("units-v*.md"))
+    return str(hits[-1].relative_to(project)) if hits else ""
+
+
+def unchecked_assets_for(project: Path, scene: str, unit_ids: list) -> dict:
+    """已被单元引用的槽里，核对还没过的：{unit: [资产]}
+
+    门禁不能只看「units 里还有没有待补」——回填之后资产已经在用了，
+    但空间事实可能还没核过，这种也该拦。
+    """
+    import unitslib as U
+    out = {}
+    d = project / PLAN_DIR / scene
+    md = None
+    for f in sorted(d.glob("units-v*.md")):
+        md = f
+    if md is None:
+        return out
+    try:
+        header, rows = U.parse_table(md.read_text(encoding="utf-8"))
+    except Exception:
+        return out
+
+    unchecked = set()
+    st = load_state(project)
+    for sc, recs in (st.get("scenes") or {}).items():
+        for fp, rec in recs.items():
+            for s in rec.get("slots") or []:
+                if s.get("checked") or s.get("backfilled"):
+                    continue
+                unchecked.add(str(s.get("assetId")))
+    if not unchecked:
+        return out
+    for r in rows:
+        uid = U.cell(r, "单元").strip()
+        if unit_ids and uid not in unit_ids:
+            continue
+        hit = []
+        for col in ("身份图", "场景图", "音色"):
+            for aid in re.findall(r"[A-Z]\d{2}-[A-Za-z]", U.cell(r, col) or ""):
+                if aid in unchecked and aid not in hit:
+                    hit.append(aid)
+        if hit:
+            out[uid] = hit
+    return out
 
 
 def blocked_units(project: Path, scene: str) -> list:
@@ -534,6 +774,7 @@ def reuse_asset(project: Path, scene: str, fp: str, asset_id: str) -> dict:
     }
     rec = _rec(project, scene, fp)
     rec["decision"] = "accept"
+    rec["sourceSha"] = rec.get("sourceSha") or _doc_sha(project, scene)
     rec.setdefault("slots", [])
     if not any(s.get("assetId") == asset_id for s in rec["slots"]):
         rec["slots"].append(slot)
@@ -560,11 +801,74 @@ def candidate_assets(project: Path, kind: str) -> list:
     return out
 
 
+def prompt_block_check(project: Path, scene: str) -> dict:
+    """09 提示词数据块与 08 units 是否同版、是否还有待补。
+
+    生成读的是 09 的提示词，门禁只看 08 会假放行：08 改了、09 没重跑，
+    工作台显示可以生成，实际跑的还是旧提示词。
+    """
+    import json as _json
+    units_rel = latest_units_file(project, scene)
+    if not units_rel:
+        return {"ok": True, "reason": "本场还没有 units，暂不校验"}
+    d09 = project / "09-镜头与视频提示词" / scene
+    blocks = sorted(d09.glob("*.md")) if d09.is_dir() else []
+    if not blocks:
+        return {"ok": False, "reason": "09 提示词还没生成，先出 09 再生成视频"}
+    latest = blocks[-1]
+    txt = latest.read_text(encoding="utf-8")
+    src = ""
+    m = re.search(r'"sourceGenerationUnits"\s*:\s*"([^"]+)"', txt)
+    if m:
+        src = m.group(1)
+    pending = bool(re.search(r'"pendingAssets"\s*:\s*\[\s*[^\]]+\]', txt)) or "待补（" in txt
+    if pending:
+        return {"ok": False, "reason": f"{latest.name} 里还有待补素材，先补完再生成"}
+    if src and src != units_rel:
+        return {"ok": False, "reason": f"09 基于 {src}，08 现在是 {units_rel}，09 待重跑"}
+    return {"ok": True, "reason": "", "promptFile": str(latest.relative_to(project))}
+
+
+def decisions_for_08(project: Path, scene: str) -> str:
+    """生成给 08 的决策清单：08 重跑时按这份替换待补，不要再自行发明。"""
+    lines = [f"# {scene} 补图决策（由导演台生成）",
+             "",
+             "08 重跑时按本清单把 units 里的「待补（ANxx …）」换成指定资产；",
+             "清单外的需求不得自行新增，也不得把提案写成事实。",
+             ""]
+    sc = next((x for x in merged(project) if x["scene"] == scene), None)
+    if not sc:
+        return "\n".join(lines) + "\n（本场没有补图需求）\n"
+    for n in sc["needs"]:
+        slots = n.get("slots") or []
+        if slots:
+            for s in slots:
+                state = "已核对" if s.get("checked") else ("已绑定未核对" if s.get("bound") else "待出图")
+                lines.append(f"- {n['id']} {n['title']} → {s.get('assetId')}（{state}，"
+                             f"用于 {('、'.join(n.get('serves') or []) or '—')}）")
+        elif n["status"] == "待替代":
+            rep = n.get("replacedBy") or "（未指定替代物，08 不得替换）"
+            lines.append(f"- {n['id']} {n['title']} → 不补，用 {rep}")
+        elif n["status"] in ("待修订", "暂缓"):
+            lines.append(f"- {n['id']} {n['title']} → {n['status']}（{n.get('reason') or '—'}），本轮不动")
+        else:
+            lines.append(f"- {n['id']} {n['title']} → 仍待决，保留「待补」")
+    return "\n".join(lines) + "\n"
+
+
 def slots_of(project: Path) -> list:
     """所有工作单槽（供资产页合并显示）。"""
     out = []
+    live = {}
+    for sc in merged(project):
+        for n in sc["needs"]:
+            live[(sc["scene"], n["fp"])] = True
     for scene, recs in (load_state(project).get("scenes") or {}).items():
         for fp, rec in recs.items():
+            if fp.startswith("__"):
+                continue
+            if not live.get((scene, fp)):
+                continue          # 已被新版移除的需求，槽不再算活跃
             for s in rec.get("slots") or []:
                 out.append({"scene": scene, "fp": fp, **s})
     return out
@@ -572,19 +876,33 @@ def slots_of(project: Path) -> list:
 
 def decide(project: Path, scene: str, fp: str, decision: str, reason: str = "",
            replacedBy: str = "", source_sha: str = "") -> dict:
+    # 拼错的指纹不能静默写进状态文件，否则会积累幽灵记录
+    if not need_of(project, scene, fp):
+        raise ValueError(f"没有这条需求（指纹 {fp}）；可能已被新版移除，请刷新")
     rec = _rec(project, scene, fp)
     if decision == "reset":
-        for k in ("decision", "reason", "hold", "replacedBy"):
+        # 撤销采纳：把槽归档，不能留在进行中（否则「撤销」看起来没反应）
+        arch = rec.setdefault("archivedSlots", [])
+        for s in rec.pop("slots", []) or []:
+            s["archivedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+            arch.append(s)
+        for k in ("decision", "reason", "hold", "replacedBy", "checks"):
             rec.pop(k, None)
     else:
         rec["decision"] = decision
         rec["reason"] = reason or ""
         if decision == "reject":
             rec["replacedBy"] = replacedBy or ""
+            if not rec["replacedBy"]:
+                # 不采纳却没有替代物：记录会停在「待替代」，门禁继续挡
+                rec["needReplacement"] = True
         if decision == "hold":
             rec["hold"] = reason or ""
     rec["sourceSha"] = source_sha or rec.get("sourceSha") or ""
+    rec["decidedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     rec["status"] = derive_status(rec)
+    st = load_state(project)
+    st["scenes"].setdefault(scene, {})[fp] = rec
     save_state(project, st)
     return rec
 

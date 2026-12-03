@@ -1940,6 +1940,9 @@ function needCard(scene, n){
         <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
           <span class="mono" style="font-size:11px;color:var(--acc)">${esc(sl.assetId)}</span>
           <span class="badge ${bc}" style="font-size:9px">${esc(st)}</span>
+          ${sl.refState==='filled'?'<span class="badge b-ok" style="font-size:9px">08 已填此 ID</span>'
+            :(sl.refState==='pending'?'<span class="badge b-mut" style="font-size:9px">08 仍写待补</span>'
+            :(sl.refState==='none'?'<span class="badge b-warn" style="font-size:9px" title="units 里找不到这个资产 ID，可能填错或还没回填">08 未用此 ID</span>':''))}
           <span class="dim" style="font-size:10.5px">${esc(sl.label||'')}</span>
           <span style="flex:1"></span>
           <button class="btn ok" style="font-size:10px;padding:2px 8px" onclick="openAsset('${esc(sl.assetId)}')">去出图</button>
@@ -2032,7 +2035,10 @@ function assetNeedsPanel(){
     </div>` : '';
   return `<div class="panel" style="margin-bottom:14px">
     <div class="ph"><span>补图需求</span>
-      <span class="dim">采纳会建资产槽并生成工作单；消解要等资产回填</span></div>
+      <span class="dim">采纳会建资产槽并生成工作单；消解要等资产回填</span>
+      <a class="btn ghost" style="font-size:10px;padding:2px 9px;text-decoration:none"
+        href="/api/asset-needs/decisions?scene=${esc((scenes[0]||{}).scene||'N001')}" download
+        title="给 08 重跑时读的决策清单">导出决策清单</a></div>
     <div class="pb">${blkBox}${blocks}</div></div>`;
 }
 

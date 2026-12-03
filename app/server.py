@@ -298,6 +298,26 @@ def _pending_gate(scene: str, units: list) -> tuple:
         label = f"{b['column']}待补（{b['need']} {b['title']}）" if b.get("need") \
             else f"{b['column']}待补（{b['title']}）"
         by_unit.setdefault(b["unit"], []).append(label)
+    # 已回填但核对没过：units 里不再写「待补」，资产却还没核过空间事实
+    try:
+        unchecked = _an.unchecked_assets_for(PROJECT, scene, [it["unit"]["id"] for it in units])
+    except Exception:
+        unchecked = {}
+    for uid, assets in unchecked.items():
+        by_unit.setdefault(uid, []).append("未核对：" + "、".join(assets))
+    # 接续链：前置被拦时，后面的也不能单独跑（否则用旧成片接续或直接失败）
+    blocked = set(by_unit)
+    changed_chain = True
+    while changed_chain:
+        changed_chain = False
+        for it in units:
+            uid = it["unit"]["id"]
+            prev = it.get("prevUnit")
+            if uid not in blocked and prev and prev in blocked:
+                by_unit.setdefault(uid, []).append(f"前一条 {prev} 被拦，接续会断")
+                blocked.add(uid)
+                changed_chain = True
+
     rejected, runnable = [], []
     for it in units:
         uid = it["unit"]["id"]
@@ -310,7 +330,7 @@ def _pending_gate(scene: str, units: list) -> tuple:
 
 def _pending_message(rejected: list, runnable: list, all_blocked: bool = False) -> str:
     if not rejected:
-        return "没有可提交的单元"
+        return "" if runnable else "没有可提交的单元"
     detail = "；".join(f"{x['unit']}（{'、'.join(x['reasons'])}）" for x in rejected)
     if all_blocked or not runnable:
         return f"选中的单元全部被待补素材卡住：{detail}"
@@ -1922,6 +1942,16 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._send(500, json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode("utf-8"),
                            "application/json; charset=utf-8")
+        elif path == "/api/asset-needs/decisions":
+            q5 = urllib.parse.parse_qs(urllib.parse.urlparse(self.query_path).query)
+            sid = q5.get("scene", ["N001"])[0]
+            try:
+                import assetneeds
+                txt = assetneeds.decisions_for_08(PROJECT, sid)
+                self._send(200, txt.encode("utf-8"), "text/markdown; charset=utf-8")
+            except Exception as e:
+                self._send(500, json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
         elif path == "/api/asset-needs/blocked":
             q3 = urllib.parse.parse_qs(urllib.parse.urlparse(self.query_path).query)
             sid = q3.get("scene", ["N001"])[0]
@@ -2978,9 +3008,6 @@ class Handler(BaseHTTPRequestHandler):
                 if not ids:
                     raise ValueError("没有指定任务")
                 res = vjobs.cancel_jobs(ids)
-                if rejected:
-                    res["rejected"] = rejected
-                    res["runnable"] = runnable
                 self._send(200, json.dumps(res, ensure_ascii=False).encode("utf-8"),
                            "application/json; charset=utf-8")
             except Exception as e:
@@ -3067,6 +3094,17 @@ class Handler(BaseHTTPRequestHandler):
                     raise
                 except Exception:
                     pass
+                # 09 提示词与 08 units 必须同版；生成读的是 09，不是 08 文本
+                try:
+                    import assetneeds as _an2
+                    pb = _an2.prompt_block_check(PROJECT, scene)
+                    if not pb.get("ok"):
+                        raise ValueError("生成门禁未通过：" + str(pb.get("reason") or ""))
+                except ValueError:
+                    raise
+                except Exception as e:
+                    # 安全门不能 fail-open：校验不了就不放行
+                    raise ValueError(f"生成门禁未通过：无法校验 09 提示词（{e}）")
                 gate = _generation_gate(scene, units, rel)
                 if not gate["ok"]:
                     raise ValueError("生成门禁未通过：" + "；".join(gate["missing"]))
@@ -3148,7 +3186,12 @@ class Handler(BaseHTTPRequestHandler):
                     batch_rec.update({"status": "failed", "error": f"入队失败：{e}"})
                     _write_batch(batch_rec)
                     raise
-                batch_rec.update({"status": "submitted", "jobs": res.get("jobs") or []})
+                batch_rec.update({"status": "submitted", "jobs": res.get("jobs") or [],
+                                  "rejected": rejected, "runnable": runnable})
+                # 被跳过的单元要能被前端和历史记录看到，不能只活在报错文本里
+                if rejected:
+                    res["rejected"] = rejected
+                    res["runnable"] = runnable
                 try:
                     _write_batch(batch_rec)
                 except Exception as e:
@@ -3220,12 +3263,13 @@ class Handler(BaseHTTPRequestHandler):
                 import assetneeds
                 body = self._json_body()
                 scene = str(body.get("scene") or "N001")
-                nid = str(body.get("id") or "")
+                nid = str(body.get("fp") or body.get("id") or "")
+                if not nid:
+                    raise ValueError("缺少需求指纹 fp")
                 decision = str(body.get("decision") or "")
-                if decision not in ("accept", "reject", "revise", "reset"):
-                    raise ValueError("decision 只能是 accept / reject / revise / reset")
-                rec = assetneeds.decide(PROJECT, scene, nid,
-                                        "" if decision == "reset" else decision,
+                if decision not in ("accept", "reject", "revise", "hold", "reset"):
+                    raise ValueError("decision 只能是 accept / reject / revise / hold / reset")
+                rec = assetneeds.decide(PROJECT, scene, nid, decision,
                                         str(body.get("reason") or ""),
                                         str(body.get("replacedBy") or ""),
                                         str(body.get("sha") or ""))
