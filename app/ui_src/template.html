@@ -2406,11 +2406,13 @@ function assetDetailHtml(){
       <button class="btn ${(AD.ref&&img&&AD.ref===img)?'acc':'ghost'}" style="font-size:10.5px;padding:2px 9px" onclick="adUseCurrent()">引用当前</button>
       <button class="btn ${(AD.ref&&(!img||AD.ref!==img))?'acc':'ghost'}" style="font-size:10.5px;padding:2px 9px" onclick="adPickOther()"
         title="选一张图作为这次出图的参考图">选择参考图</button>
-      ${AD.ref?`<span style="display:inline-flex;align-items:center;gap:5px">
+      ${AD.ref?`<span style="display:inline-flex;align-items:center;gap:6px;padding:3px;border:1px solid var(--line);border-radius:7px">
           <img src="/api/proj/file?p=${encodeURIComponent(AD.ref)}" title="主图 · 点击放大"
             onclick="openZoom('/api/proj/file?p=${encodeURIComponent(AD.ref)}')"
             style="width:66px;height:42px;object-fit:cover;border-radius:5px;border:1px solid var(--acc);cursor:zoom-in;display:block">
-          <span class="dim" style="font-size:9.5px">主图</span>
+          ${AD.ref!==img
+            ? `<button class="btn ok" style="font-size:10px;padding:3px 9px;white-space:nowrap" title="把这张图设为该资产的当前绑定图" onclick="adAdopt('${esc(AD.ref)}')">设为绑定</button>`
+            : `<span class="dim" style="font-size:9.5px;white-space:nowrap">已是绑定图</span>`}
         </span>`
         :`<span class="dim" style="font-size:10px">未选参考图 · 走文生图</span>`}
       ${(AD.extraRefs||[]).map(f=>`<span style="position:relative;display:inline-block">
@@ -2421,8 +2423,9 @@ function assetDetailHtml(){
             style="position:absolute;right:-5px;top:-5px;width:15px;height:15px;border-radius:50%;background:#2a1212;color:#ff9a9a;
               font-size:11px;line-height:15px;text-align:center;cursor:pointer;border:1px solid #5a2020">×</span>
         </span>`).join('')}
-      ${AD.ref && AD.ref!==img ? `<button class="btn ok" style="font-size:10px;padding:2px 9px" title="把这张图绑定为该资产的当前形象" onclick="adAdopt('${esc(AD.ref)}')">绑定</button>`:''}
+      <span style="flex:1"></span>
       ${AD.ref?`<button class="btn ghost" style="font-size:10px;padding:1px 7px" onclick="AD.ref=null;AD.pickOpen=false;render()">清除引用</button>`:''}
+      <button class="btn ghost" style="font-size:10px;padding:2px 9px" title="选一张图直接替换该资产的绑定图，点图即绑定" onclick="adPickBind()">换绑定图</button>
     </div>
     ${AD.pickOpen?`<div class="panel" style="margin-bottom:8px;border-color:var(--acc)">
       <div class="ph"><span>${AD.pickMode==='bind'?'选择图片绑定':'选择参考图'}</span>
