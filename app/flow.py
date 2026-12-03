@@ -1217,13 +1217,15 @@ def ack_upstream(project: Path, step_key: str, scene: str = "N001", path: str = 
             changes.append({"from": dep, "to": new})
     if not changes:
         # 依赖已经指向新版，但状态可能还没回正（这是它一直卡在过期的原因）
+        before_status = rec.get("status")
         restored = _restore_status_after_ack(project, rec, rec.get("depends_on") or [], d)
-        if restored:
+        if restored or rec.get("status") != before_status:
             rec["ackedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
             f.write_text(_json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
             _all_drop()
-            return {"ok": True, "path": rel, "changes": [],
-                    "note": "依赖已是最新，已把状态恢复为已确认-当前"}
+            note = ("依赖已是最新，已把状态恢复为已确认-当前" if restored
+                    else f"同族已有新版成为当前，已标记为{rec.get('status')}")
+            return {"ok": True, "path": rel, "changes": [], "note": note}
         return {"ok": True, "path": rel, "changes": [], "note": "依赖已经是最新，无需改动"}
 
     rec["depends_on"] = list(dict.fromkeys(after))
@@ -1232,11 +1234,14 @@ def ack_upstream(project: Path, step_key: str, scene: str = "N001", path: str = 
     # 认可上游 = 用新版上游重新核对过，状态要回到「已确认-当前」。
     # 以前只改 depends_on 不清状态，成果会永远停在「已过期-禁止使用」，
     # 而且 confirm 又要求状态是草稿，于是彻底卡死。
+    before_status = rec.get("status")
     restored = _restore_status_after_ack(project, rec, after, d)
 
     f.write_text(_json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
     if restored:
         changes.append({"from": "(已过期-禁止使用)", "to": "已确认-当前"})
+    elif rec.get("status") != before_status:
+        changes.append({"from": before_status, "to": rec.get("status")})
 
     log = store.state_dir(project) / "upstream-acks.jsonl"
     with open(log, "a", encoding="utf-8") as out:
