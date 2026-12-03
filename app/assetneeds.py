@@ -282,20 +282,28 @@ def next_asset_id(project: Path, kind: str) -> str:
             continue
         for m in re.finditer(r"^### ([A-Z]\d{2}(?:[-／][A-Za-z]+)?)｜", txt, re.M):
             used.add(m.group(1).split("／")[0])
+        # 机器生成的绑定表里也有资产（新加的 L10-A 就只出现在表里）
+        for m in re.finditer(r"^\| ([A-Z]\d{2}(?:-[A-Za-z])?) \|", txt, re.M):
+            used.add(m.group(1))
+    try:
+        for k in (assetsdb.parse_bindings(project) or {}):
+            used.add(str(k).split("--")[-1])
+    except Exception:
+        pass
     for sc in scan(project):
         for n in sc["needs"]:
             for s in (load_state(project)["scenes"].get(sc["scene"], {})
                       .get(n["fingerprint"], {}).get("slots") or []):
                 used.add(str(s.get("assetId")))
-    prefix = {"scene": "L", "character": "C", "prop": "P", "voice": "V"}.get(kind, "X")
+    prefix = {"scene": "L", "character": "C", "prop": "P", "voice": "C"}.get(kind, "X")
+    suffix = "-V" if kind == "voice" else "-A"
     for i in range(1, 100):
-        cand = f"{prefix}{i:02d}-A"
-        if kind == "voice":
-            cand = f"{prefix}{i:02d}-V"
-        if not any(u.startswith(cand.split("-")[0]) for u in used if u):
-            if cand not in used:
-                return cand
-    return f"{prefix}99-A"
+        base = f"{prefix}{i:02d}"
+        # 同一个号只要被任何状态用过（C06 或 C06-A），就不再拿来做新资产
+        if any(u.startswith(base + "-") or u == base for u in used if u):
+            continue
+        return f"{base}{suffix}"
+    return f"{prefix}99{suffix}"
 
 
 def build_workorder(project: Path, scene: str, fp: str, kind: str,
@@ -312,6 +320,34 @@ def build_workorder(project: Path, scene: str, fp: str, kind: str,
     if not need:
         raise ValueError("找不到该需求（可能已被新版移除）")
     kind = kind or need.get("type") or "extra"
+
+    # 已经有人为这条需求建过同名资产（例如作者自己出过图）→ 直接复用，不另起新号
+    if not asset_id:
+        try:
+            import assetsdb
+            for a in assetsdb.build(project).get("assets") or []:
+                if str(a.get("type")) != kind:
+                    continue
+                nm = str(a.get("name") or "").strip()
+                if nm and nm == str(need.get("title") or "").strip():
+                    asset_id = str(a.get("id", "")).split("／")[0]
+                    break
+        except Exception:
+            pass
+    if not asset_id and kind == "voice":
+        # 音色挂在角色号上：需求里提到 C06 这类已存在角色，就优先用 该角色-V
+        m = re.search(r"C\d{2}", " ".join([str(need.get("inherit") or ""),
+                                          str(need.get("title") or ""),
+                                          str(need.get("missing") or "")]))
+        if m:
+            try:
+                import assetsdb as _ad
+                used = {str(a.get("id", "")).split("／")[0] for a in _ad.build(project).get("assets") or []}
+                cand = f"{m.group(0)}-V"
+                if cand not in used:
+                    asset_id = cand
+            except Exception:
+                pass
     asset_id = asset_id or next_asset_id(project, kind)
     slot = {
         "assetId": asset_id,
@@ -341,6 +377,187 @@ def build_workorder(project: Path, scene: str, fp: str, kind: str,
     st["scenes"].setdefault(scene, {})[fp] = rec
     save_state(project, st)
     return {"slot": slot, "record": rec}
+
+
+def sync_slots(project: Path) -> dict:
+    """把槽的绑定/候选状态对齐到资产事实，并回填校验。
+
+    - bound：该资产当前有绑定图（或音色有绑定）
+    - candidates：候选目录里的图数
+    - backfilled：当前 08 版不再引用该需求的「待补」
+    """
+    import assetsdb
+    changed = {"bound": 0, "backfilled": 0}
+    try:
+        amap = {str(a.get("id", "")).split("／")[0]: a
+                for a in assetsdb.build(project).get("assets") or []}
+    except Exception:
+        amap = {}
+    pending_now = pending_references(project)
+    st = load_state(project)
+    for scene, recs in (st.get("scenes") or {}).items():
+        for fp, rec in recs.items():
+            for s in rec.get("slots") or []:
+                aid = str(s.get("assetId") or "")
+                a = amap.get(aid) or {}
+                b = a.get("binding") or {}
+                bound = bool((b.get("image") or "").strip()) or (a.get("type") == "voice" and b.get("version"))
+                if bound != bool(s.get("bound")):
+                    s["bound"] = bound
+                    changed["bound"] += 1
+                # 候选数
+                d = project / "07-图像资产/候选图片" / aid
+                if d.is_dir():
+                    imgs = [f for f in d.iterdir() if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")]
+                    s["candidates"] = len(imgs)
+                # 回填：当前 08 版不再有待补引用该需求
+                title = str(s.get("label") or "").strip()
+                still = any(title and title in ref for ref in pending_now)
+                if not still and bound and s.get("checked") and not s.get("backfilled"):
+                    s["backfilled"] = True
+                    changed["backfilled"] += 1
+                elif still and s.get("backfilled"):
+                    s["backfilled"] = False
+            rec["status"] = derive_status(rec)
+    save_state(project, st)
+    return changed
+
+
+def pending_references(project: Path) -> list:
+    """当前 08 版（units / storyboard / ledger）里所有「待补（…）」引用。"""
+    root = project / PLAN_DIR
+    out = []
+    if not root.is_dir():
+        return out
+    for d in sorted(root.glob("N[0-9][0-9][0-9]")):
+        files = (sorted(d.glob("units-v*.md"))[-1:], sorted(d.glob("storyboard-v*.md"))[-1:],
+                 sorted(d.glob("continuity-ledger-v*.json"))[-1:])
+        for fl in files:
+            for f in fl:
+                if not f.is_file():
+                    continue
+                try:
+                    txt = f.read_text(encoding="utf-8")
+                except Exception:
+                    continue
+                for m in re.finditer(r"待补（([^）]+)）|待补\\(([^)]+)\\)", txt):
+                    out.append((m.group(1) or m.group(2) or "").strip())
+    return out
+
+
+def check_slot(project: Path, scene: str, fp: str, asset_id: str, item: str, done: bool) -> dict:
+    """槽级核对：只改该槽自己的核对项；全部必过才算 checked。"""
+    st = load_state(project)
+    rec = (st["scenes"].get(scene) or {}).get(fp) or {}
+    slot = next((s for s in rec.get("slots") or [] if s.get("assetId") == asset_id), None)
+    if not slot:
+        raise ValueError(f"没有槽 {asset_id}")
+    checks = slot.setdefault("checks", [])
+    for c in checks:
+        if c.get("item") == item:
+            c["done"] = bool(done)
+            break
+    else:
+        checks.append({"item": item, "done": bool(done), "must": True})
+    must_all = all((c.get("done") for c in checks if c.get("must", True)))
+    slot["checked"] = bool(must_all and checks)
+    rec["status"] = derive_status(rec)
+    save_state(project, st)
+    return {"slot": slot, "record": rec}
+
+
+def need_of(project: Path, scene: str, fp: str) -> dict:
+    for sc in merged(project):
+        if sc["scene"] == scene:
+            for n in sc["needs"]:
+                if n["fp"] == fp:
+                    return n
+    return {}
+
+
+def blocked_units(project: Path, scene: str) -> list:
+    """哪个单元被哪条需求卡住（按名字匹配待补引用）。"""
+    out = []
+    units_md = None
+    d = project / PLAN_DIR / scene
+    for f in sorted(d.glob("units-v*.md")):
+        units_md = f
+    if units_md is None:
+        return out
+    try:
+        import unitslib as U
+        header, rows = U.parse_table(units_md.read_text(encoding="utf-8"))
+    except Exception:
+        return out
+    for r in rows:
+        uid = U.cell(r, "单元").strip()
+        for col in ("身份图", "场景图", "音色"):
+            raw = U.cell(r, col)
+            if "待补" not in (raw or ""):
+                continue
+            for seg in re.split(r"[；;]", raw):
+                seg = seg.strip()
+                m = re.search(r"待补（(AN\d+) ([^）]+)）", seg)
+                if m:
+                    out.append({"unit": uid, "column": col, "need": m.group(1), "title": m.group(2).strip()})
+                elif "待补" in seg:
+                    out.append({"unit": uid, "column": col, "need": "", "title": seg})
+    return out
+
+
+def reuse_asset(project: Path, scene: str, fp: str, asset_id: str) -> dict:
+    """复用现有资产：不新建槽，直接把需求指向已有资产。"""
+    import assetsdb
+    assets = {str(a.get("id", "")).split("／")[0]: a
+              for a in assetsdb.build(project).get("assets") or []}
+    a = assets.get(asset_id)
+    if not a:
+        raise ValueError(f"没有资产 {asset_id}")
+    need = need_of(project, scene, fp)
+    if not need:
+        raise ValueError("找不到该需求")
+    b = a.get("binding") or {}
+    slot = {
+        "assetId": asset_id, "type": a.get("type") or "extra",
+        "label": a.get("name") or asset_id,
+        "descriptor": a.get("descriptor") or need.get("descriptor") or "",
+        "prompt": a.get("prompt") or need.get("prompt") or "",
+        "promptDraft": "reused",
+        "refsText": need.get("refsText") or "",
+        "serves": need.get("serves") or [],
+        "checks": [dict(c) for c in need.get("checks") or []],
+        "sourceNeed": need.get("id"),
+        "reused": True,
+        "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "bound": bool((b.get("image") or "").strip()) or (a.get("type") == "voice" and b.get("version")),
+        "checked": False, "backfilled": False, "candidates": 0,
+    }
+    rec = _rec(project, scene, fp)
+    rec["decision"] = "accept"
+    rec.setdefault("slots", [])
+    if not any(s.get("assetId") == asset_id for s in rec["slots"]):
+        rec["slots"].append(slot)
+    rec["status"] = derive_status(rec)
+    st = load_state(project)
+    st["scenes"].setdefault(scene, {})[fp] = rec
+    save_state(project, st)
+    return {"slot": slot, "record": rec}
+
+
+def candidate_assets(project: Path, kind: str) -> list:
+    """给「复用现有资产」列候选：同类型、已绑定的优先。"""
+    import assetsdb
+    out = []
+    for a in assetsdb.build(project).get("assets") or []:
+        if str(a.get("type")) != kind:
+            continue
+        b = a.get("binding") or {}
+        out.append({"id": a["id"], "name": a.get("name") or a["id"],
+                    "bound": bool(b.get("image") or b.get("audio") or b.get("version")),
+                    "version": b.get("version") or "",
+                    "image": b.get("image") or ""})
+    out.sort(key=lambda x: (not x["bound"], x["id"]))
+    return out
 
 
 def slots_of(project: Path) -> list:

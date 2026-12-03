@@ -290,6 +290,35 @@ def _space_confirm_gate(asset: dict):
     return None
 
 
+def _pending_gate(scene: str, units: list) -> tuple:
+    """按单元列出待补素材阻塞原因；返回 (rejected, runnable)。"""
+    import assetneeds as _an
+    by_unit = {}
+    for b in _an.blocked_units(PROJECT, scene):
+        label = f"{b['column']}待补（{b['need']} {b['title']}）" if b.get("need") \
+            else f"{b['column']}待补（{b['title']}）"
+        by_unit.setdefault(b["unit"], []).append(label)
+    rejected, runnable = [], []
+    for it in units:
+        uid = it["unit"]["id"]
+        if uid in by_unit:
+            rejected.append({"unit": uid, "reasons": by_unit[uid]})
+        else:
+            runnable.append(uid)
+    return rejected, runnable
+
+
+def _pending_message(rejected: list, runnable: list, all_blocked: bool = False) -> str:
+    if not rejected:
+        return "没有可提交的单元"
+    detail = "；".join(f"{x['unit']}（{'、'.join(x['reasons'])}）" for x in rejected)
+    if all_blocked or not runnable:
+        return f"选中的单元全部被待补素材卡住：{detail}"
+    return (f"以下单元被待补素材卡住：{detail}。"
+            f"可提交的是 {len(runnable)} 条：{'、'.join(runnable)}。"
+            f"确认只提交可跑的就带 onlyOk")
+
+
 def _generation_gate(scene: str, units: list, rel: str) -> dict:
     """文件级版本锁 + 镜头级确认 + 成果状态锁；返回缺失清单和有效 approval ids。"""
     missing, ids = [], []
@@ -1883,6 +1912,27 @@ class Handler(BaseHTTPRequestHandler):
                 sc["approval"] = approvals.state(PROJECT, "scene", f"scene:{sc['id']}")
             self._send(200, json.dumps(d, ensure_ascii=False).encode("utf-8"),
                        "application/json; charset=utf-8")
+        elif path == "/api/asset-needs/candidates":
+            q4 = urllib.parse.parse_qs(urllib.parse.urlparse(self.query_path).query)
+            try:
+                import assetneeds
+                self._send(200, json.dumps({"assets": assetneeds.candidate_assets(PROJECT, q4.get("type", ["scene"])[0])},
+                                           ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            except Exception as e:
+                self._send(500, json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+        elif path == "/api/asset-needs/blocked":
+            q3 = urllib.parse.parse_qs(urllib.parse.urlparse(self.query_path).query)
+            sid = q3.get("scene", ["N001"])[0]
+            try:
+                import assetneeds
+                self._send(200, json.dumps({"blocked": assetneeds.blocked_units(PROJECT, sid)},
+                                           ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            except Exception as e:
+                self._send(500, json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
         elif path == "/api/asset-needs/slots":
             try:
                 import assetneeds
@@ -2930,6 +2980,7 @@ class Handler(BaseHTTPRequestHandler):
                 res = vjobs.cancel_jobs(ids)
                 if rejected:
                     res["rejected"] = rejected
+                    res["runnable"] = runnable
                 self._send(200, json.dumps(res, ensure_ascii=False).encode("utf-8"),
                            "application/json; charset=utf-8")
             except Exception as e:
@@ -3002,19 +3053,16 @@ class Handler(BaseHTTPRequestHandler):
                                      "。请把上一单元一起提交，或先生成它")
                 src = units[0]["unit"]["source"]
                 rel = f"{vjobs.VP_DIR}/{scene}/{src}"
-                # 待补素材的单元：只拦这一条，其余照跑
-                rejected = []
+                # 待补素材：先列清阻塞原因；不静默剔除，必须作者显式确认
+                rejected, runnable = [], []
                 try:
-                    ublk, _ = vjobs.shots_block((PROJECT / rel).read_text(encoding="utf-8"))
-                    pend = {x.get("id"): x.get("pendingAssets") for x in ublk if x.get("pendingAssets")}
-                    for it in list(units):
-                        uid = it["unit"]["id"]
-                        if uid in pend:
-                            rejected.append({"unit": uid, "pending": pend[uid]})
-                            units.remove(it)
+                    rejected, runnable = _pending_gate(scene, units)
+                    if rejected and not body.get("onlyOk"):
+                        raise ValueError(_pending_message(rejected, runnable))
+                    if rejected:
+                        units = [it for it in units if it["unit"]["id"] in set(runnable)]
                     if not units:
-                        raise ValueError("选中的单元全部有素材待补：" +
-                                         "、".join(x["unit"] for x in rejected))
+                        raise ValueError(_pending_message(rejected, runnable, all_blocked=True))
                 except ValueError:
                     raise
                 except Exception:
@@ -3112,6 +3160,41 @@ class Handler(BaseHTTPRequestHandler):
                 import traceback as _tb
                 _tb.print_exc()
                 self._send(400, json.dumps({"error": str(e)}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            return
+        if path == "/api/asset-needs/check-slot":
+            try:
+                import assetneeds
+                body = self._json_body()
+                res = assetneeds.check_slot(PROJECT, str(body.get("scene") or "N001"),
+                                            str(body.get("fp") or ""), str(body.get("assetId") or ""),
+                                            str(body.get("item") or ""), bool(body.get("done")))
+                self._send(200, json.dumps({"ok": True, **res}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            except Exception as e:
+                self._send(400, json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            return
+        if path == "/api/asset-needs/sync":
+            try:
+                import assetneeds
+                ch = assetneeds.sync_slots(PROJECT)
+                self._send(200, json.dumps({"ok": True, **ch}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            except Exception as e:
+                self._send(500, json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            return
+        if path == "/api/asset-needs/reuse":
+            try:
+                import assetneeds
+                body = self._json_body()
+                res = assetneeds.reuse_asset(PROJECT, str(body.get("scene") or "N001"),
+                                             str(body.get("fp") or ""), str(body.get("assetId") or ""))
+                self._send(200, json.dumps({"ok": True, **res}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            except Exception as e:
+                self._send(400, json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode("utf-8"),
                            "application/json; charset=utf-8")
             return
         if path == "/api/asset-needs/accept":

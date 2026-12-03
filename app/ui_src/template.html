@@ -1324,19 +1324,26 @@ async function submitGen(){
   if(!units.length) return toast("没有选中单元");
   const total = units.reduce((a,b)=>a+b.count,0);
   const seedRaw = String(GEN.seed||"").trim();
-  const doSubmit = async (force) => {
+  const doSubmit = async (force, onlyOk) => {
     const r = await fetch('/api/gen/submit', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({scene: GEN.scene, units, seed: seedRaw||null, force: !!force,
+      body: JSON.stringify({scene: GEN.scene, units, seed: seedRaw||null, force: !!force, onlyOk: !!onlyOk,
                             steps: GEN.steps||20, size: GEN.size||'1344x768'})});
     return {r, j: await r.json()};
   };
-  let {r, j} = await doSubmit(false);
+  let {r, j} = await doSubmit(false, false);
+  if(!r.ok && /待补素材卡住/.test(j.error||"")){
+    if(!confirm(j.error + "\n\n只提交可跑的那几条吗？")) return;
+    ({r, j} = await doSubmit(false, true));
+  }
   if(!r.ok && /已经用种子/.test(j.error||"")){
     if(!confirm(j.error + "\n\n要再跑一次吗？")) return;
-    ({r, j} = await doSubmit(true));
+    ({r, j} = await doSubmit(true, false));
   }
   if(!r.ok) return toast(j.error||"提交失败");
-  toast("已提交 "+j.jobs.length+" 条（共 "+total+" 次）：" + j.batch + (seedRaw?"（固定种子 "+seedRaw+"）":"（随机种子）"));
+  const skip = (j.rejected||[]).length;
+  toast("已提交 "+j.jobs.length+" 条（共 "+total+" 次）：" + j.batch
+        + (seedRaw?"（固定种子 "+seedRaw+"）":"（随机种子）")
+        + (skip?("；跳过 "+skip+" 条待补："+j.rejected.map(x=>x.unit).join('、')):""));
   if(seedRaw){ GEN.seed = ""; }          // 固定种子用一次就清，避免下次又出一样的片子
   setTimeout(()=>loadGen(GEN.scene,true).then(()=>render()), 3000);
 }
@@ -1843,8 +1850,20 @@ let ANE = {data:null, loading:false, reason:{}, open:null};
 
 async function loadAssetNeeds(force){
   if(ANE.data && !force) return ANE.data;
-  try{ ANE.data = await (await fetch('/api/asset-needs')).json(); }catch(e){ ANE.data = {scenes:[]}; }
+  try{
+    await fetch('/api/asset-needs/sync',{method:'POST'});
+    ANE.data = await (await fetch('/api/asset-needs')).json();
+    ANE.blocked = await (await fetch('/api/asset-needs/blocked?scene='+(ANE.data.scenes[0]||{}).scene)).json();
+  }catch(e){ ANE.data = ANE.data||{scenes:[]}; }
   return ANE.data;
+}
+
+async function checkSlot(scene, fp, assetId, item, done){
+  const r = await fetch('/api/asset-needs/check-slot',{method:'POST',headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({scene, fp, assetId, item, done})});
+  const j = await r.json();
+  if(!r.ok) return toast(j.error||'保存失败');
+  await loadAssetNeeds(true); render();
 }
 
 async function acceptNeed(scene, fp, type){
@@ -1903,6 +1922,8 @@ function needCard(scene, n){
     actions = `<div style="display:flex;gap:6px;align-items:center;margin-top:7px;flex-wrap:wrap">
       <button class="btn acc" style="font-size:10px;padding:2px 10px" title="建资产槽并生成工作单，之后可直接去出图"
         onclick="acceptNeed('${esc(scene)}','${esc(n.fp)}','${esc(n.type)}')">采纳并建槽</button>
+      <button class="btn ghost" style="font-size:10px;padding:2px 9px" title="这条已经有人出过图？直接挂钩现有资产"
+        onclick="openReuse('${esc(scene)}','${esc(n.fp)}','${esc(n.type)}')">复用现有</button>
       <button class="btn ghost" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(scene)}','${esc(n.fp)}','reject')">不采纳</button>
       <button class="btn ghost" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(scene)}','${esc(n.fp)}','revise')">改需求</button>
       <button class="btn ghost" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(scene)}','${esc(n.fp)}','hold')">暂缓</button>
@@ -1912,12 +1933,24 @@ function needCard(scene, n){
         style="flex:1;min-width:140px;background:#0f1216;border:1px solid var(--line);color:#c9d2e0;border-radius:5px;padding:3px 7px;font-size:11px">
     </div>`;
   } else if(zone==='doing'){
-    actions = `<div style="display:flex;gap:6px;align-items:center;margin-top:7px;flex-wrap:wrap">
-      ${slots.map(sl=>`<span style="display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border:1px solid var(--line);border-radius:7px">
-        <span class="mono" style="font-size:10.5px">${esc(sl.assetId)}</span>
-        <span class="dim" style="font-size:10px">${esc(sl.label||'')}</span>
-        <button class="btn ok" style="font-size:10px;padding:2px 8px" onclick="openAsset('${esc(sl.assetId)}')">去出图</button>
-      </span>`).join('')}
+    actions = `<div style="margin-top:7px">${slots.map(sl=>{
+      const st = sl.backfilled?'已回填':(sl.checked?'待回填':(sl.bound?'待核对':(sl.candidates?'待选用':'待出图')));
+      const bc = sl.backfilled||sl.checked?'b-ok':(sl.bound||sl.candidates?'b-warn':'b-mut');
+      return `<div style="border:1px solid var(--line);border-radius:7px;padding:6px 9px;margin-bottom:6px">
+        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+          <span class="mono" style="font-size:11px;color:var(--acc)">${esc(sl.assetId)}</span>
+          <span class="badge ${bc}" style="font-size:9px">${esc(st)}</span>
+          <span class="dim" style="font-size:10.5px">${esc(sl.label||'')}</span>
+          <span style="flex:1"></span>
+          <button class="btn ok" style="font-size:10px;padding:2px 8px" onclick="openAsset('${esc(sl.assetId)}')">去出图</button>
+        </div>
+        ${sl.checked?`<div style="font-size:10px;margin-top:4px;color:var(--warn)">
+          核对已通过，等 08 重跑把「待补」换成 ${esc(sl.assetId)} 后自动消解</div>`:''}
+        ${(sl.checks||[]).length?`<div class="dim" style="font-size:10px;margin-top:4px">核对项（全过才可回填）</div>
+          ${(sl.checks||[]).map(c=>`<label style="display:flex;gap:5px;align-items:flex-start;font-size:11px;margin:2px 0;cursor:pointer">
+            <input type="checkbox" ${c.done?'checked':''} onchange="checkSlot('${esc(scene)}','${esc(n.fp)}','${esc(sl.assetId)}','${esc(c.item)}',this.checked)" style="margin-top:2px">
+            <span>${esc(c.item)}</span></label>`).join('')}`:''}
+      </div>`}).join('')}
       <button class="btn ghost" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(scene)}','${esc(n.fp)}','reset')">撤销采纳</button>
     </div>`;
   } else {
@@ -1925,14 +1958,46 @@ function needCard(scene, n){
       n.status==='已消解'?'资产已回填，08 不再有待补':(n.status==='已裁决'?'已按替代路径处理':'已失效：新版未再提出')
     }${(n.reason?' · 理由：'+esc(n.reason):'')}</div>`;
   }
-  const checks = open && (n.checks||[]).length
+  const checks = false && (n.checks||[]).length
     ? `<div class="dim" style="font-size:10px;margin-top:6px">核对项（建槽后逐项判定）</div>
        ${(n.checks||[]).map(c=>`<label style="display:flex;gap:5px;align-items:flex-start;font-size:11px;margin:2px 0;cursor:pointer">
           <input type="checkbox" ${c.done?'checked':''} onchange="toggleNeedCheck('${esc(scene)}','${esc(n.fp)}','${esc(c.item)}',this.checked)" style="margin-top:2px">
           <span>${esc(c.item)}${c.must?' <span class="dim" style="font-size:9px">必过</span>':''}</span></label>`).join('')}`
     : '';
   return `<div style="border:1px solid var(--line);border-radius:8px;padding:9px 11px;margin-bottom:8px;background:var(--panel);${zone==='done'?'opacity:.72':''}">
-    ${head}${brief}${actions}${checks}</div>`;
+    ${head}${brief}${reusePicker(scene)}${actions}${checks}</div>`;
+}
+
+async function openReuse(scene, fp, type){
+  const j = await (await fetch('/api/asset-needs/candidates?type='+encodeURIComponent(type))).json();
+  ANE.reuse = {scene, fp, type, list:(j.assets||[]), q:''};
+  render();
+}
+async function doReuse(scene, fp, assetId){
+  const r = await fetch('/api/asset-needs/reuse',{method:'POST',headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({scene, fp, assetId})});
+  const j = await r.json();
+  if(!r.ok) return toast(j.error||'复用失败');
+  ANE.reuse = null; toast('已挂到 '+assetId);
+  await loadAssetNeeds(true); AST.data=null; await loadAssets(); render();
+}
+function reusePicker(scene){
+  const R = ANE.reuse; if(!R || R.scene!==scene) return '';
+  const q = (R.q||'').toLowerCase();
+  const list = R.list.filter(a=>!q || (a.id+' '+a.name).toLowerCase().includes(q)).slice(0,40);
+  return `<div style="border:1px solid var(--acc);border-radius:7px;padding:8px 10px;margin:6px 0;background:#0c1015">
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap">
+      <span style="font-size:11px">复用现有资产</span>
+      <input placeholder="搜资产 ID 或名称" value="${esc(R.q||'')}" oninput="ANE.reuse.q=this.value;render()"
+        style="flex:1;min-width:160px;background:#0f1216;border:1px solid var(--line);color:#c9d2e0;border-radius:5px;padding:3px 7px;font-size:11px">
+      <button class="btn ghost" style="font-size:10px;padding:2px 8px" onclick="ANE.reuse=null;render()">取消</button>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;max-height:180px;overflow:auto">
+      ${list.map(a=>`<span onclick="doReuse('${esc(R.scene)}','${esc(R.fp)}','${esc(a.id)}')"
+        style="cursor:pointer;font-size:10px;padding:3px 8px;border:1px solid ${a.bound?'var(--ok)':'var(--line)'};border-radius:5px;color:${a.bound?'#b6e6c8':'#9fb0c6'}">
+        ${esc(a.id)} ${a.bound?'✓':''} <span style="opacity:.7">${esc((a.name||'').slice(0,18))}</span></span>`).join('')
+        ||'<span class="dim" style="font-size:10px">没有同类型资产</span>'}
+    </div></div>`;
 }
 
 function assetNeedsPanel(){
@@ -1956,10 +2021,19 @@ function assetNeedsPanel(){
       <div class="dim" style="font-size:11px;margin-bottom:4px">${esc(sc.scene)} · ${esc((sc.source||'').split('/').pop())} · ${cnt}</div>
       ${body}</div>`;
   }).join('');
+  const bl = ((ANE.blocked||{}).blocked)||[];
+  const byUnit = {};
+  bl.forEach(b=>{ (byUnit[b.unit]=byUnit[b.unit]||[]).push(b); });
+  const blkBox = bl.length ? `<div style="border:1px solid var(--warn);border-radius:7px;padding:7px 10px;margin-bottom:10px;background:#1a1408">
+      <div style="font-size:11.5px;color:var(--warn);margin-bottom:4px">被待补素材卡住的单元（共 ${Object.keys(byUnit).length} 个）</div>
+      ${Object.entries(byUnit).map(([u,items])=>`<div style="font-size:11px;margin:2px 0"><span class="mono" style="color:#e0c9a0">${esc(u)}</span>
+        <span class="dim"> ← ${items.map(x=>esc((x.need||'')+' '+x.title+'（'+x.column+'）')).join('、')}</span></div>`).join('')}
+      <div class="dim" style="font-size:10px;margin-top:4px">提交时会先列出来打招呼，不会悄悄跳过</div>
+    </div>` : '';
   return `<div class="panel" style="margin-bottom:14px">
     <div class="ph"><span>补图需求</span>
       <span class="dim">采纳会建资产槽并生成工作单；消解要等资产回填</span></div>
-    <div class="pb">${blocks}</div></div>`;
+    <div class="pb">${blkBox}${blocks}</div></div>`;
 }
 
 function sAssetsPage(){
