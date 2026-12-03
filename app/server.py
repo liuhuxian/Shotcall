@@ -1883,6 +1883,15 @@ class Handler(BaseHTTPRequestHandler):
                 sc["approval"] = approvals.state(PROJECT, "scene", f"scene:{sc['id']}")
             self._send(200, json.dumps(d, ensure_ascii=False).encode("utf-8"),
                        "application/json; charset=utf-8")
+        elif path == "/api/asset-needs/slots":
+            try:
+                import assetneeds
+                self._send(200, json.dumps({"slots": assetneeds.slots_of(PROJECT)},
+                                           ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            except Exception as e:
+                self._send(500, json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
         elif path == "/api/asset-needs":
             try:
                 import assetneeds
@@ -3105,6 +3114,24 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, json.dumps({"error": str(e)}, ensure_ascii=False).encode("utf-8"),
                            "application/json; charset=utf-8")
             return
+        if path == "/api/asset-needs/accept":
+            try:
+                import assetneeds
+                body = self._json_body()
+                scene = str(body.get("scene") or "N001")
+                fp = str(body.get("fp") or "")
+                if not fp:
+                    raise ValueError("缺少需求指纹 fp")
+                kind = str(body.get("type") or "")
+                res = assetneeds.build_workorder(PROJECT, scene, fp, kind,
+                                                 str(body.get("assetId") or ""),
+                                                 str(body.get("label") or ""))
+                self._send(200, json.dumps({"ok": True, **res}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            except Exception as e:
+                self._send(400, json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            return
         if path == "/api/asset-needs/decision":
             try:
                 import assetneeds
@@ -3117,7 +3144,8 @@ class Handler(BaseHTTPRequestHandler):
                 rec = assetneeds.decide(PROJECT, scene, nid,
                                         "" if decision == "reset" else decision,
                                         str(body.get("reason") or ""),
-                                        body.get("assets"))
+                                        str(body.get("replacedBy") or ""),
+                                        str(body.get("sha") or ""))
                 self._send(200, json.dumps({"ok": True, "record": rec}, ensure_ascii=False).encode("utf-8"),
                            "application/json; charset=utf-8")
             except Exception as e:

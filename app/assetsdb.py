@@ -612,6 +612,27 @@ def ref_asset(project: Path, path: str) -> str:
 
 def build(project: Path) -> dict:
     assets = parse_assets(project)
+    # 补图需求采纳后建的槽：还没写进 assets 文档，也要能在资产页出图与绑定
+    try:
+        import assetneeds
+        known = {str(a.get("id", "")).split("／")[0] for a in assets}
+        for s in assetneeds.slots_of(project):
+            aid = str(s.get("assetId") or "")
+            if not aid or aid in known:
+                continue
+            assets.append({
+                "id": aid, "name": s.get("label") or aid,
+                "type": s.get("type") or "extra", "section": "补图需求",
+                "ignored": False, "bound": False,
+                "binding": {"version": "", "image": ""},
+                "bindingSlot": {"assetId": aid},
+                "descriptor": s.get("descriptor") or "",
+                "prompt": s.get("prompt") or "",
+                "fromNeed": {"scene": s.get("scene"), "need": s.get("sourceNeed"), "fp": s.get("fp")},
+            })
+            known.add(aid)
+    except Exception:
+        pass
     try:
         import voice as voice_mod
         vd = voice_mod.build(project)

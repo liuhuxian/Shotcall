@@ -1839,7 +1839,7 @@ async function setAssetIgnored(id, ignored){
   AST.data=null; await loadAssets(true); render();
 }
 
-let ANE = {data:null, loading:false, reason:{}};
+let ANE = {data:null, loading:false, reason:{}, open:null};
 
 async function loadAssetNeeds(force){
   if(ANE.data && !force) return ANE.data;
@@ -1847,72 +1847,119 @@ async function loadAssetNeeds(force){
   return ANE.data;
 }
 
-async function decideNeed(scene, id, decision){
-  const reason = (ANE.reason[id] !== undefined ? ANE.reason[id] : (document.getElementById('needReason-'+id)||{}).value) || '';
+async function acceptNeed(scene, fp, type){
+  const r = await fetch('/api/asset-needs/accept',{method:'POST',headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({scene, fp, type})});
+  const j = await r.json();
+  if(!r.ok) return toast(j.error||'建槽失败');
+  toast('已采纳，建槽 '+((j.slot||{}).assetId||''));
+  await loadAssetNeeds(true); AST.data=null; await loadAssets(); render();
+}
+
+async function decideNeed(scene, fp, decision){
+  const reason = (ANE.reason[fp] !== undefined ? ANE.reason[fp] : (document.getElementById('needReason-'+fp)||{}).value) || '';
   const r = await fetch('/api/asset-needs/decision',{method:'POST',headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({scene, id, decision, reason})});
+    body: JSON.stringify({scene, fp, decision, reason})});
   const j = await r.json();
   if(!r.ok) return toast(j.error||'保存失败');
-  toast(decision==='accept'?'已采纳 '+id:(decision==='reject'?'已不采纳 '+id:'已撤销 '+id));
+  toast(decision==='reject'?'已标为不采纳（需指定替代物）':(decision==='hold'?'已暂缓':(decision==='reset'?'已撤销':'已记录')));
   await loadAssetNeeds(true); render();
 }
 
-async function toggleNeedCheck(scene, id, item, done){
+async function toggleNeedCheck(scene, fp, item, done){
   const r = await fetch('/api/asset-needs/check',{method:'POST',headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({scene, id, item, done})});
+    body: JSON.stringify({scene, fp, item, done})});
   const j = await r.json();
   if(!r.ok) return toast(j.error||'保存失败');
   await loadAssetNeeds(true); render();
+}
+
+const NEED_ZONE = {open:'待处理', doing:'进行中', done:'已处理'};
+function needZone(st){
+  if(['待决','暂缓','待修订','待替代'].includes(st)) return 'open';
+  if(['待出图','待选用','待核对','待回填'].includes(st)) return 'doing';
+  return 'done';
+}
+
+function needCard(scene, n){
+  const zone = needZone(n.status);
+  const tag = {scene:'场景', character:'人物', prop:'道具', voice:'音色', extra:'其他'}[n.type]||n.type;
+  const open = ANE.open === n.fp;
+  const slots = n.slots||[];
+  const stale = n.stale ? '<span class="badge b-warn" style="font-size:9.5px" title="需求文档已变，旧决定需复核">过期待复核</span>' : '';
+  const head = `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <b class="mono" style="font-size:11.5px;color:var(--acc)">${esc(n.id)}</b>
+      <span class="badge ${zone==='done'?'b-ok':(zone==='doing'?'b-warn':'b-mut')}" style="font-size:9.5px">${esc(n.status)}</span>
+      ${stale}
+      <span class="dim" style="font-size:10.5px">${esc(tag)}</span>
+      <span style="font-size:12px">${esc(n.title)}</span>
+      <span style="flex:1"></span>
+      <span class="dim" style="font-size:10px;cursor:pointer" onclick="ANE.open=ANE.open==='${esc(n.fp)}'?null:'${esc(n.fp)}';render()">${open?'收起 ▴':'展开 ▾'}</span>
+    </div>`;
+  const brief = `<div class="dim" style="font-size:11px;margin-top:4px">缺什么：${esc(n.missing||'—')}</div>
+      <div class="dim" style="font-size:11px">服务：${esc((n.serves||[]).join('、')||'—')}</div>`;
+  let actions = '';
+  if(zone==='open'){
+    actions = `<div style="display:flex;gap:6px;align-items:center;margin-top:7px;flex-wrap:wrap">
+      <button class="btn acc" style="font-size:10px;padding:2px 10px" title="建资产槽并生成工作单，之后可直接去出图"
+        onclick="acceptNeed('${esc(scene)}','${esc(n.fp)}','${esc(n.type)}')">采纳并建槽</button>
+      <button class="btn ghost" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(scene)}','${esc(n.fp)}','reject')">不采纳</button>
+      <button class="btn ghost" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(scene)}','${esc(n.fp)}','revise')">改需求</button>
+      <button class="btn ghost" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(scene)}','${esc(n.fp)}','hold')">暂缓</button>
+      <button class="btn ghost" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(scene)}','${esc(n.fp)}','reset')">撤销</button>
+      <input id="needReason-${esc(n.fp)}" placeholder="理由（可选）" value="${esc(n.reason||'')}"
+        oninput="ANE.reason['${esc(n.fp)}']=this.value"
+        style="flex:1;min-width:140px;background:#0f1216;border:1px solid var(--line);color:#c9d2e0;border-radius:5px;padding:3px 7px;font-size:11px">
+    </div>`;
+  } else if(zone==='doing'){
+    actions = `<div style="display:flex;gap:6px;align-items:center;margin-top:7px;flex-wrap:wrap">
+      ${slots.map(sl=>`<span style="display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border:1px solid var(--line);border-radius:7px">
+        <span class="mono" style="font-size:10.5px">${esc(sl.assetId)}</span>
+        <span class="dim" style="font-size:10px">${esc(sl.label||'')}</span>
+        <button class="btn ok" style="font-size:10px;padding:2px 8px" onclick="openAsset('${esc(sl.assetId)}')">去出图</button>
+      </span>`).join('')}
+      <button class="btn ghost" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(scene)}','${esc(n.fp)}','reset')">撤销采纳</button>
+    </div>`;
+  } else {
+    actions = `<div class="dim" style="font-size:10.5px;margin-top:6px">${
+      n.status==='已消解'?'资产已回填，08 不再有待补':(n.status==='已裁决'?'已按替代路径处理':'已失效：新版未再提出')
+    }${(n.reason?' · 理由：'+esc(n.reason):'')}</div>`;
+  }
+  const checks = open && (n.checks||[]).length
+    ? `<div class="dim" style="font-size:10px;margin-top:6px">核对项（建槽后逐项判定）</div>
+       ${(n.checks||[]).map(c=>`<label style="display:flex;gap:5px;align-items:flex-start;font-size:11px;margin:2px 0;cursor:pointer">
+          <input type="checkbox" ${c.done?'checked':''} onchange="toggleNeedCheck('${esc(scene)}','${esc(n.fp)}','${esc(c.item)}',this.checked)" style="margin-top:2px">
+          <span>${esc(c.item)}${c.must?' <span class="dim" style="font-size:9px">必过</span>':''}</span></label>`).join('')}`
+    : '';
+  return `<div style="border:1px solid var(--line);border-radius:8px;padding:9px 11px;margin-bottom:8px;background:var(--panel);${zone==='done'?'opacity:.72':''}">
+    ${head}${brief}${actions}${checks}</div>`;
 }
 
 function assetNeedsPanel(){
   if(!ANE.data){ if(!ANE.loading){ ANE.loading=true; loadAssetNeeds().then(()=>{ANE.loading=false;render();}); } return ''; }
-  const scenes = (ANE.data.scenes||[]).filter(s=>s.needs && s.needs.length);
+  const scenes = (ANE.data.scenes||[]).filter(s=>(s.needs&&s.needs.length)||(s.ghosts&&s.ghosts.length));
   if(!scenes.length) return '';
-  const stLabel = {pending:'待决', accepted:'已采纳', rejected:'已不采纳'};
-  const rows = scenes.map(sc=>{
-    const items = (sc.needs||[]).map(n=>{
-      const dec = n.decision;
-      const badge = dec==='accept'?'<span class="badge b-ok" style="font-size:9.5px">采纳</span>'
-        : dec==='reject'?'<span class="badge b-mut" style="font-size:9.5px">不采纳</span>'
-        : dec==='revise'?'<span class="badge b-warn" style="font-size:9.5px">改需求</span>'
-        : '<span class="badge b-mut" style="font-size:9.5px">待决</span>';
-      const tag = {scene:'场景', character:'人物', prop:'道具', voice:'音色', extra:'其他'}[n.type]||n.type;
-      const checks = (n.checks||[]).length && dec
-        ? `<div class="dim" style="font-size:10px;margin-top:4px">核对项</div>
-           ${(n.checks||[]).map(c=>`<label style="display:flex;gap:5px;align-items:flex-start;font-size:11px;margin:2px 0;cursor:pointer">
-              <input type="checkbox" ${c.done?'checked':''} onchange="toggleNeedCheck('${esc(sc.scene)}','${esc(n.id)}','${esc(c.item)}',this.checked)"
-                style="margin-top:2px"> <span>${esc(c.item)}</span></label>`).join('')}`
-        : '';
-      return `<div style="border:1px solid var(--line);border-radius:8px;padding:9px 11px;margin-bottom:8px;background:var(--panel)">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <b class="mono" style="font-size:11.5px;color:var(--acc)">${esc(n.id)}</b>
-          ${badge}
-          <span class="dim" style="font-size:10.5px">${esc(tag)}</span>
-          <span style="font-size:12px">${esc(n.title)}</span>
-        </div>
-        <div class="dim" style="font-size:11px;margin-top:4px">缺什么：${esc(n.missing||'—')}</div>
-        <div class="dim" style="font-size:11px">服务：${esc((n.serves||[]).join('、')||'—')}</div>
-        <div style="display:flex;gap:6px;align-items:center;margin-top:7px;flex-wrap:wrap">
-          <button class="btn ok" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(sc.scene)}','${esc(n.id)}','accept')">采纳</button>
-          <button class="btn ghost" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(sc.scene)}','${esc(n.id)}','reject')">不采纳</button>
-          <button class="btn ghost" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(sc.scene)}','${esc(n.id)}','revise')">改需求</button>
-          <button class="btn ghost" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(sc.scene)}','${esc(n.id)}','reset')">撤销</button>
-          <input id="needReason-${esc(n.id)}" placeholder="理由（可选）" value="${esc(n.reason||'')}"
-            oninput="ANE.reason['${esc(n.id)}']=this.value"
-            style="flex:1;min-width:140px;background:#0f1216;border:1px solid var(--line);color:#c9d2e0;border-radius:5px;padding:3px 7px;font-size:11px">
-        </div>
-        ${checks}
+  const blocks = scenes.map(sc=>{
+    const zones = {open:[], doing:[], done:[]};
+    (sc.needs||[]).forEach(n=>{ zones[needZone(n.status)].push(n); });
+    const cnt = `${zones.open.length} 待处理 · ${zones.doing.length} 进行中 · ${zones.done.length} 已处理`;
+    const body = ['open','doing','done'].map(z=>{
+      if(!zones[z].length) return '';
+      const folded = z==='done';
+      return `<div style="margin-top:8px">
+        <div class="dim" style="font-size:10.5px;margin-bottom:5px">${NEED_ZONE[z]}（${zones[z].length}）</div>
+        ${folded && !ANE['show_'+z] ? '' : zones[z].map(n=>needCard(sc.scene, n)).join('')}
+        ${folded ? `<button class="btn ghost" style="font-size:10px;padding:1px 8px" onclick="ANE['show_${z}']=!ANE['show_${z}'];render()">${ANE['show_'+z]?'收起':'展开已处理'}</button>`:''}
       </div>`;
     }).join('');
-    return `<div style="margin-bottom:10px">
-      <div class="dim" style="font-size:11px;margin-bottom:6px">${esc(sc.scene)} · 来源 ${esc((sc.source||'').split('/').pop())}</div>
-      ${items}</div>`;
+    return `<div style="margin-bottom:12px">
+      <div class="dim" style="font-size:11px;margin-bottom:4px">${esc(sc.scene)} · ${esc((sc.source||'').split('/').pop())} · ${cnt}</div>
+      ${body}</div>`;
   }).join('');
   return `<div class="panel" style="margin-bottom:14px">
     <div class="ph"><span>补图需求</span>
-      <span class="dim">来自 08 的 asset-needs · 采纳后建资产槽位 · 理由可选</span></div>
-    <div class="pb">${rows}</div></div>`;
+      <span class="dim">采纳会建资产槽并生成工作单；消解要等资产回填</span></div>
+    <div class="pb">${blocks}</div></div>`;
 }
 
 function sAssetsPage(){
