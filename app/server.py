@@ -37,6 +37,7 @@ import comfywatch
 import dataset
 import flow
 import firstframe
+import gate
 import gpus
 import imagegen
 import imgjobs
@@ -198,8 +199,8 @@ def _scope_obj(scope):
 
 
 def _unit_shots(unit: dict) -> list:
-    """从「SH001、SH002」里取镜号；解析不到就返回空，由门禁阻断。"""
-    return re.findall(r"SH\d{3}", unit.get("shots") or "")
+    """从「SH001、SH002」或「SC01-S010」里取镜号；解析不到就返回空，由门禁阻断。"""
+    return re.findall(r"SC\d{2}-S\d{3}|SH\d{3}|S\d{3}", unit.get("shots") or "")
 
 
 def _prompt_confirm(rel: str) -> dict:
@@ -392,6 +393,15 @@ def _generation_gate(scene: str, units: list, rel: str) -> dict:
         if not (rec.get("image") or "") or not (PROJECT / rec["image"]).is_file():
             missing.append(f"资产{aid}：没有可用的绑定图")
 
+    # 场次证据 + 逐镜覆盖 + units 版本 + 重复活动：所有分支共用
+    rg = gate.review_gate(PROJECT, scene, units)
+    for r in rg.get("reasons") or []:
+        if r.get("block"):
+            msg = r.get("message") or r.get("code") or "门禁未通过"
+            if r.get("unit") and r.get("unit") not in msg:
+                msg = f"{r['unit']}：{msg}"
+            missing.append(msg)
+
     # 镜头：由 08 镜头规划整体确认，不再逐镜审批
     plan_rel = None
     for item in units:
@@ -415,12 +425,15 @@ def _generation_gate(scene: str, units: list, rel: str) -> dict:
         try:
             reg = artifacts.load_registry(PROJECT)
             for kind in ("08 表演主稿", "08 分镜", "08 连续性台账", "08 生成单元"):
-                rec = next((a for a in (reg.get("artifacts") or [])
-                            if a.get("kind") == kind and a.get("scope") == scene), None)
-                if not rec:
+                recs = [a for a in (reg.get("artifacts") or [])
+                        if a.get("kind") == kind and a.get("scope") == scene]
+                if not recs:
                     missing.append(f"缺少 08 成果：{kind}")
-                elif rec.get("status") != "已确认-当前":
-                    missing.append(f"{kind} 未确认：{rec.get('path')}")
+                    continue
+                ok_rec = next((a for a in recs if a.get("status") == "已确认-当前"), None)
+                if not ok_rec:
+                    latest = max(recs, key=lambda a: a.get("path") or "")
+                    missing.append(f"{kind} 未确认：{latest.get('path')}（{latest.get('status')}）")
         except Exception:
             pass
     else:
@@ -447,7 +460,8 @@ def _generation_gate(scene: str, units: list, rel: str) -> dict:
         for r in (u.get("refs") or []):
             if not r.get("exists"):
                 missing.append(f"{u.get('id','?')}：参考图缺失 {r.get('file','?')}")
-    return {"ok": not missing, "missing": missing, "approvalIds": ids}
+    return {"ok": not missing, "missing": missing, "approvalIds": ids,
+            "review": rg}
 
 
 def preflight(body: dict) -> dict:
@@ -1930,6 +1944,7 @@ class Handler(BaseHTTPRequestHandler):
             for sc in d.get("scenes", []):
                 sc["reviewPath"] = scenes.SCREENPLAY
                 sc["approval"] = approvals.state(PROJECT, "scene", f"scene:{sc['id']}")
+                sc["reviewState"] = gate.scene_state(PROJECT, sc["id"])
             self._send(200, json.dumps(d, ensure_ascii=False).encode("utf-8"),
                        "application/json; charset=utf-8")
         elif path == "/api/asset-needs/candidates":
@@ -1985,6 +2000,28 @@ class Handler(BaseHTTPRequestHandler):
             import skillsync
             self._send(200, json.dumps(skillsync.status(PROJECT), ensure_ascii=False).encode("utf-8"),
                        "application/json; charset=utf-8")
+        elif path == "/api/scene/review-evidence":
+            qe = urllib.parse.parse_qs(urllib.parse.urlparse(self.query_path).query)
+            sid = qe.get("scene", ["N001"])[0]
+            if not re.fullmatch(r"N\d{3}", sid):
+                self._send(400, b'{"error":"scene must be Nxxx"}', "application/json; charset=utf-8")
+                return
+            self._send(200, json.dumps(gate.scene_evidence(PROJECT, sid),
+                                       ensure_ascii=False).encode("utf-8"),
+                       "application/json; charset=utf-8")
+        elif path == "/api/gate/status":
+            qg = urllib.parse.parse_qs(urllib.parse.urlparse(self.query_path).query)
+            sid = qg.get("scene", ["N001"])[0]
+            if not re.fullmatch(r"N\d{3}", sid):
+                self._send(400, b'{"error":"scene must be Nxxx"}', "application/json; charset=utf-8")
+                return
+            want = [x for x in (qg.get("units", [""])[0] or "").split(",") if x]
+            units = [{"unit": {"id": u["id"], "shots": u.get("shots") or ""}}
+                     for u in vjobs.parse_units(PROJECT, sid)
+                     if not want or u["id"] in want]
+            self._send(200, json.dumps(gate.review_gate(PROJECT, sid, units),
+                                       ensure_ascii=False).encode("utf-8"),
+                       "application/json; charset=utf-8")
         elif path == "/api/scenes/units":
             q3 = urllib.parse.parse_qs(urllib.parse.urlparse(self.query_path).query)
             sid = q3.get("scene", ["N001"])[0]
@@ -2002,6 +2039,7 @@ class Handler(BaseHTTPRequestHandler):
             shots = scenes.shot_details(PROJECT, sid)
             for x in shots:
                 x["approval"] = approvals.state(PROJECT, "shot", f"{sid}/{x['id']}")
+                x["reviewState"] = gate.shot_state(PROJECT, sid, x["id"])
             self._send(200, json.dumps({"scene": sid, "shots": shots},
                                        ensure_ascii=False).encode("utf-8"),
                        "application/json; charset=utf-8")
@@ -2569,8 +2607,12 @@ class Handler(BaseHTTPRequestHandler):
                 scene = str(body.get("scene") or "N001")
                 shot = str(body.get("shot") or "")
                 prompt = str(body.get("prompt") or "").strip()
-                if not re.fullmatch(r"N\d{3}", scene) or not re.fullmatch(r"SH\d{3}", shot):
-                    raise ValueError("scene/shot 非法")
+                if not re.fullmatch(r"N\d{3}", scene):
+                    raise ValueError("scene 非法")
+                valid_shots = gate.valid_shot_ids(PROJECT, scene)
+                if shot not in valid_shots:
+                    sample = "、".join(valid_shots[:3]) or "（当前场没有镜头）"
+                    raise ValueError(f"shot 非法：{shot}；可用镜号如 {sample}")
                 if not prompt:
                     raise ValueError("缺首帧提示词")
                 refs = body.get("refs")
@@ -2614,8 +2656,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/firstframe/adopt":
             try:
                 body = self._json_body()
-                rec = firstframe.adopt(PROJECT, str(body.get("scene") or ""),
-                                       str(body.get("shot") or ""), str(body.get("file") or ""))
+                scene = str(body.get("scene") or "")
+                shot = str(body.get("shot") or "")
+                if shot not in gate.valid_shot_ids(PROJECT, scene):
+                    raise ValueError(f"shot 非法：{shot}")
+                rec = firstframe.adopt(PROJECT, scene, shot, str(body.get("file") or ""))
                 self._send(200, json.dumps({"ok": True, "record": rec}, ensure_ascii=False).encode("utf-8"),
                            "application/json; charset=utf-8")
             except Exception as e:
@@ -2827,10 +2872,23 @@ class Handler(BaseHTTPRequestHandler):
                 notes = body.get("notes")
                 if isinstance(notes, str):
                     notes = [{"text": notes}]
+                evidence = body.get("evidence")
+                scope_obj = _scope_obj(body.get("scope"))
+                if kind == "scene" and not evidence:
+                    sc = str(scope_obj.get("scene") or body.get("scene") or "N001")
+                    evidence = gate.scene_evidence(PROJECT, sc)
+                    rel = (evidence.get("script") or {}).get("path")
+                elif kind == "shot" and not evidence:
+                    sc = str(scope_obj.get("scene") or body.get("scene") or "N001")
+                    evidence = gate.shot_evidence(PROJECT, sc)
+                    rel = (evidence.get("storyboard") or {}).get("path")
+                if evidence is not None and not isinstance(evidence, dict):
+                    raise ValueError("evidence 必须是对象")
                 rec = approvals.append(
                     PROJECT, kind, target, verdict,
                     path=rel, version=body.get("version") or (_version_of(rel) if rel else None),
-                    scope=_scope_obj(body.get("scope")), notes=notes, by=body.get("by") or "director",
+                    scope=scope_obj, notes=notes, by=body.get("by") or "director",
+                    evidence=evidence,
                 )
                 st = approvals.state(PROJECT, kind, target)
                 self._send(200, json.dumps({"ok": True, "record": rec, "state": st},
@@ -3118,9 +3176,9 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     # 安全门不能 fail-open：校验不了就不放行
                     raise ValueError(f"生成门禁未通过：无法校验 09 提示词（{e}）")
-                gate = _generation_gate(scene, units, rel)
-                if not gate["ok"]:
-                    raise ValueError("生成门禁未通过：" + "；".join(gate["missing"]))
+                gate_res = _generation_gate(scene, units, rel)
+                if not gate_res["ok"]:
+                    raise ValueError("生成门禁未通过：" + "；".join(gate_res["missing"]))
                 seed = body.get("seed")
                 seed = int(seed) if str(seed).strip().isdigit() else None
                 if seed is not None and not body.get("force"):
@@ -3163,7 +3221,7 @@ class Handler(BaseHTTPRequestHandler):
                 batch_rec = {
                     "id": batch_id, "status": "pending", "scene": scene,
                     "units": unit_ids, "prompt": rel, "promptSha": frec.get("sha256"),
-                    "approvalIds": gate["approvalIds"],
+                    "approvalIds": gate_res["approvalIds"],
                     "params": {"steps": steps, "width": w, "height": h, "seed": seed},
                     "recipe": {k: recipe.get(k) for k in
                                ("name", "lora", "steps", "sigmas", "sampler", "attention", "refSize")},
@@ -3280,8 +3338,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not nid:
                     raise ValueError("缺少需求指纹 fp")
                 decision = str(body.get("decision") or "")
-                if decision not in ("accept", "reject", "revise", "hold", "reset"):
-                    raise ValueError("decision 只能是 accept / reject / revise / hold / reset")
+                if decision not in ("accept", "reject", "revise", "hold", "reset", "drop"):
+                    raise ValueError("decision 只能是 accept / reject / revise / hold / reset / drop")
                 rec = assetneeds.decide(PROJECT, scene, nid, decision,
                                         str(body.get("reason") or ""),
                                         str(body.get("replacedBy") or ""),

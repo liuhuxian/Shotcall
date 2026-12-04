@@ -182,6 +182,7 @@ tr:hover td{background:#12161c}
   </div>
 </header>
 <nav id="nav"></nav>
+<div id="ctxbar"></div>
 <main id="app"><div id="statusbar"></div><div id="pageBody"></div></main>
 <div id="viewerhost"></div>
 <div id="toastHost"></div>
@@ -193,7 +194,7 @@ const S = D.stats;
 
 /* ---- 原型内的模拟状态（仅内存） ---- */
 const state = {
-  tab:"stages", wf:"flow", hideIgnored:true, workflowOpen:{video:false,image:false}, ep:"EP002", scene:D.scenes[0].id, shot:"SHOT-EP002-SC001-03A",
+  tab:"scenes", wf:"flow", hideIgnored:true, workflowOpen:{video:false,image:false}, ep:"E001", scene:null, shot:null,
   filter:"all", verdicts:{}, picks:{}, candModal:null, batchModal:null, reasonChips:[], drafts:{}, preflight:null, plan:null, exec:null
 };
 const vkey=(t,id)=>t+"::"+id;
@@ -238,7 +239,8 @@ function go(tab, opts){
     VIEW = {path:null, inline:false};
   }
   Object.assign(state, opts||{}, {tab});
-  if(tab !== state.tab) { /* noop */ }
+  if(tab==='shots' && opts && opts.scene && !('shot' in opts)) state.shot=null;
+  if(typeof writeURL === "function") writeURL(true);
   if(tab === 'gen'){
     GEN.loaded = false;                 // 每次进生成台都重新读单元与确认状态
     render();
@@ -253,6 +255,16 @@ function go(tab, opts){
   }
   renderForce();
 }
+
+window.addEventListener("popstate", ()=>{
+  if(typeof readURL !== "function") return;
+  const q=readURL();
+  if(q.ep) state.ep=q.ep;
+  if(q.scene) state.scene=q.scene;
+  state.shot=q.shot||null;
+  if(q.tab && ["stages","scenes","assets","shots","gen","first","backend","verify"].includes(q.tab)) state.tab=q.tab;
+  render();
+});
 
 /* ---------- 通用组件 ---------- */
 function selOf(shotId){
@@ -301,14 +313,14 @@ function reviewDot(tab){
 function nav(){
   const items=[
     ["stages","工作流"],["scenes","场次"],["assets","资产"],["shots","镜头"],
-    ["gen","生成台"],["first","首帧"],["backend","算力"],["pending","待确认"],["verify","校验"]];
+    ["gen","生成台"],["first","首帧"],["backend","算力"],["verify","校验"]];
   paint("#nav", items.map(([k,label])=>{
     const dot = reviewDot(k);
     return `<button class="${state.tab===k?'on':''}" onclick="go('${k}')">${label}${dot}</button>`;
   }).join(""));
 }
 
-const TAB_LABEL = {history:"生成历史", backend:"算力", stages:"工作流", flow:"流程", img:"出图", first:"首帧", scenes:"场次", gen:"生成台", assets:"资产", shots:"镜头", stage:"阶段详情", pending:"待确认", arts:"成果清单", verify:"校验", legacy:"旧界面", overview:"总览", workflow:"工作流", dev:"开发", r1:"审核一 · 剧本", r1a:"审核二 · 资产",
+const TAB_LABEL = {history:"生成历史", backend:"算力", stages:"工作流", flow:"流程", img:"出图", first:"首帧", scenes:"场次", gen:"生成台", assets:"资产", shots:"镜头", stage:"阶段详情", arts:"成果清单", verify:"校验", legacy:"旧界面", overview:"总览", workflow:"工作流", dev:"开发", r1:"审核一 · 剧本", r1a:"审核二 · 资产",
   r2:"审核三 · 分镜", shot:"单镜详情", checks:"检查", pick:"审核四 · 挑片", batch:"视频生成",
   img:"出图 · 资产", img2:"出图 · 分镜", export:"修改单"};
 
@@ -1049,11 +1061,12 @@ function playHist(file){
 }
 
 /* ---------- 生成台 ---------- */
-let GEN = {scene:null, units:[], results:[], jobs:[], draft:{}, poll:null};
+let GEN = {scene:null, units:[], results:[], jobs:[], draft:{}, poll:null, gate:null, gateKey:null, gateErr:null, error:null, gateSeq:0};
 
 async function loadGen(scene, force){
   if(GEN.scene===scene && !force && GEN.loaded) return;
   GEN.scene = scene;
+  GEN.error = null; GEN.gate = null; GEN.gateKey = null; GEN.gateErr = null;
   try{
     const [u, r, j] = await Promise.all([
       fetch('/api/gen/units?scene='+encodeURIComponent(scene)).then(x=>x.json()),
@@ -1067,7 +1080,34 @@ async function loadGen(scene, force){
       (u.units||[]).forEach(x=>{ GEN.chain[x.id] = !!(x.chainFrom && x.chainReady); }); }
     GEN.resSig = JSON.stringify((r.results||[]).map(x=>[x.file, x.mtime]));
     GEN.loaded = true;
-  }catch(e){ GEN.loaded = true; }
+  }catch(e){
+    GEN.units = []; GEN.results = []; GEN.jobs = [];
+    GEN.gate = null; GEN.gateKey = null; GEN.gateErr = null;
+    GEN.loaded = true; GEN.error = String(e);
+  }
+}
+
+function genPickedIds(){
+  return (GEN.units||[]).filter(u=>GEN.draft[u.id]!==false).map(u=>u.id);
+}
+
+async function loadGate(scene, ids){
+  const seq = ++GEN.gateSeq;
+  const q = '/api/gate/status?scene='+encodeURIComponent(scene)+'&units='+encodeURIComponent((ids||[]).join(','));
+  try{
+    const r = await fetch(q);
+    const j = await r.json();
+    if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+    if(seq !== GEN.gateSeq) return;      // 旧请求晚到，不能覆盖新选择
+    GEN.gate = j; GEN.gateErr = null;
+  }catch(e){
+    if(seq !== GEN.gateSeq) return;
+    GEN.gate = null; GEN.gateErr = String(e);
+  }
+}
+
+function genGateUnit(uid){
+  return ((GEN.gate&&GEN.gate.units)||[]).find(x=>x.unit===uid) || null;
 }
 
 function genUnitRow(u){
@@ -1075,10 +1115,14 @@ function genUnitRow(u){
   const running = (GEN.jobs||[]).find(j=>j.unit===u.id && ['running','queued','dispatched','starting'].includes(j.status));
   const runLabel = running && running.status==='running' ? '生成中' : '排队';
   const picked = GEN.draft[u.id] !== false;
-  return `<div style="border:1px solid var(--line);border-radius:9px;background:var(--panel);margin-bottom:10px">
+  const gu = genGateUnit(u.id);
+  const gateBadge = gu ? (gu.level==='red'?'<span class="badge b-bad" style="font-size:9.5px">门禁红</span>'
+    : gu.level==='amber'?'<span class="badge b-warn" style="font-size:9.5px">未审/警告</span>'
+    : '<span class="badge b-ok" style="font-size:9.5px">门禁绿</span>') : '';
+  return `<div style="border:1px solid ${gu&&gu.level==='red'?'var(--bad)':'var(--line)'};border-radius:9px;background:var(--panel);margin-bottom:10px">
     <div style="display:flex;align-items:center;gap:10px;padding:10px 13px">
       <input type="checkbox" ${picked?'checked':''}
-        onchange="GEN.draft['${u.id}']=this.checked;render()"
+        onchange="GEN.draft['${u.id}']=this.checked;loadGate(GEN.scene,genPickedIds()).then(()=>render())"
         style="width:15px;height:15px">
       <b class="mono" style="font-size:12.5px">${u.id}</b>
       <span class="dim" style="font-size:11.5px">${u.seconds} 秒 · ${esc(u.shots)}</span>
@@ -1097,6 +1141,7 @@ function genUnitRow(u){
       <input type="number" min="1" max="9" value="${(GEN.count||{})[u.id]||1}"
         onchange="GEN.count=GEN.count||{};GEN.count['${u.id}']=Math.max(1,Math.min(9,parseInt(this.value)||1))"
         style="width:52px;background:#0f1216;border:1px solid var(--line);color:#c9d2e0;border-radius:5px;padding:2px 6px;font-size:12px">
+      ${gateBadge}
       ${running?`<span class="badge ${running.status==='running'?'b-acc':'b-warn'}" style="font-size:10px">${runLabel}</span>`:''}
       ${mine.length?`<span class="badge b-ok" style="font-size:10px">已有 ${mine.length} 条</span>`:''}
       ${(u.storyboard&&u.storyboard.path)?`<span class="badge" style="font-size:10px;border-color:var(--acc);color:var(--acc)">分镜图 第${u.storyboard.row}行</span>`:''}
@@ -1196,8 +1241,34 @@ function sGen(){
     border:1px solid ${s.id===scene?'var(--acc)':'var(--line)'};color:${s.id===scene?'var(--acc)':'#8b95a6'}">${s.id}</span>`).join(" ");
   const units = GEN.units||[];
   const picked = units.filter(u=>GEN.draft[u.id]!==false);
+  const gkey = scene+'|'+picked.map(u=>u.id).join(',');
+  if(units.length && GEN.gateKey!==gkey && !GEN.error){
+    GEN.gateKey=gkey;
+    loadGate(scene,picked.map(u=>u.id)).then(()=>render());
+  }
+  if(GEN.error){
+    return `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px">${tabs}</div>
+      <div class="panel"><div class="ph"><span>${scene} 生成单元</span><span class="badge b-bad">读取失败</span></div>
+      <div class="pb"><div class="dim" style="font-size:12.5px;line-height:1.9">读取生成单元失败：${esc(GEN.error)}<br>
+      不会显示上一场的单元。</div>
+      <button class="btn acc" style="margin-top:10px" onclick="loadGen(GEN.scene,true).then(()=>render())">重试</button></div></div>`;
+  }
+  const gate=GEN.gate;
+  const gateReasons=(gate&&gate.reasons)||[];
+  const gateHtml = GEN.gateErr
+    ? `<div class="panel" style="margin-bottom:12px;border-color:var(--bad)"><div class="ph"><span>生成门禁</span><span class="badge b-bad">读取失败</span></div>
+       <div class="pb dim" style="font-size:12px">${esc(GEN.gateErr)} <button class="btn ghost" style="font-size:10px;padding:1px 8px" onclick="loadGate(GEN.scene,genPickedIds()).then(()=>render())">重试</button></div></div>`
+    : gate
+    ? `<div class="panel" style="margin-bottom:12px;border-color:${gate.canSubmit?'var(--ok)':'var(--bad)'}">
+       <div class="ph"><span>生成门禁</span><span class="badge ${gate.canSubmit?'b-ok':'b-bad'}">${gate.canSubmit?'可提交':'不可提交'}</span></div>
+       <div class="pb" style="font-size:11.5px;line-height:1.8">
+         ${gateReasons.length?gateReasons.slice(0,8).map(r=>`<div style="color:${r.block?'var(--bad)':'var(--warn)'}">${esc(r.code||'')} · ${esc(r.message||'')}</div>`).join(''):'场次/镜头/units 均通过'}
+         ${gateReasons.some(r=>r.code==='DUPLICATE_ACTIVE')?'<div class="dim" style="margin-top:4px">同单元已有活动任务；这是防重复提交，不是失败。</div>':''}
+       </div></div>`
+    : `<div class="panel" style="margin-bottom:12px"><div class="pb dim" style="font-size:12px">读取门禁…</div></div>`;
   return `
   <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px">${tabs}</div>
+  ${gateHtml}
   <div class="panel" style="margin-bottom:14px">
     <div class="ph"><span>${scene} 生成单元</span>
       <span class="dim" style="display:flex;gap:10px;align-items:center">
@@ -1239,7 +1310,7 @@ function sGen(){
           title="留空时每条任务用随机种子；填了就固定用它，重复提交会得到相同的片子">
           ${String(GEN.seed||'').trim()?('本次固定种子 '+esc(String(GEN.seed).trim())):'本次随机种子'}</span>
         ${(GEN.confirm&&GEN.confirm.local==='confirmed')
-          ? `<button class="btn acc" ${picked.length?'':'disabled'} onclick="submitGen()">提交生成${(GEN.units&&(GEN.units||[]).filter(u=>GEN.draft[u.id]!==false).length)?`（${(GEN.units||[]).filter(u=>GEN.draft[u.id]!==false).reduce((a,u)=>a+((GEN.count||{})[u.id]||1),0)} 条${(GEN.units||[]).filter(u=>GEN.draft[u.id]!==false).length<(GEN.units||[]).length?` / 共 ${(GEN.units||[]).length} 单元`:''}）`:''}</button>`
+          ? `<button class="btn acc" ${(picked.length&&gate&&gate.canSubmit)?'':'disabled'} onclick="submitGen()">提交生成${(GEN.units&&(GEN.units||[]).filter(u=>GEN.draft[u.id]!==false).length)?`（${(GEN.units||[]).filter(u=>GEN.draft[u.id]!==false).reduce((a,u)=>a+((GEN.count||{})[u.id]||1),0)} 条${(GEN.units||[]).filter(u=>GEN.draft[u.id]!==false).length<(GEN.units||[]).length?` / 共 ${(GEN.units||[]).length} 单元`:''}）`:''}</button>`
           : `<button class="btn acc" disabled title="该提示词版本尚未确认">提交生成</button>
              <span class="badge b-warn" style="font-size:10.5px">提示词未确认</span>
              <button class="btn ghost" style="font-size:11px;padding:2px 9px"
@@ -1369,7 +1440,13 @@ async function loadAssets(force){
 const STAGE_STEPS = ["未开始","已写表演","已拆镜","已出片"];
 
 function reviewBadge(st){
-  const r = (st||{}).record;
+  st=st||{};
+  if(st.status==='pending') return '<span class="badge b-warn" style="font-size:10px">待复核</span>';
+  if(st.status==='revise') return '<span class="badge b-warn" style="font-size:10px">需修改</span>';
+  if(st.status==='hold') return '<span class="badge b-mut" style="font-size:10px">待定</span>';
+  if(st.status==='unreviewed') return '<span class="badge b-mut" style="font-size:10px">未审</span>';
+  if(st.status==='pass') return '<span class="badge b-ok" style="font-size:10px">通过</span>';
+  const r = st.record;
   if(!r) return '<span class="badge b-mut" style="font-size:10px">未审</span>';
   if(st.stale) return '<span class="badge b-bad" style="font-size:10px">已失效</span>';
   if(r.verdict==='pass') return '<span class="badge b-ok" style="font-size:10px">通过</span>';
@@ -1403,10 +1480,10 @@ function sceneReviewBar(){
   const d = SCN.data; if(!d) return '';
   const scenes = d.scenes||[];
   if(!scenes.length) return '';
-  const passed = scenes.filter(x=>x.approval && x.approval.record && x.approval.record.verdict==='pass' && !x.approval.stale).length;
-  const cards = scenes.map(x=>`<div style="border:1px solid ${x.approval&&x.approval.record&&x.approval.record.verdict==='pass'&&!x.approval.stale?'var(--ok)':'var(--line)'};
+  const passed = scenes.filter(x=>x.reviewState && x.reviewState.status==='pass' && !x.reviewState.block).length;
+  const cards = scenes.map(x=>`<div style="border:1px solid ${x.reviewState&&x.reviewState.status==='pass'&&!x.reviewState.block?'var(--ok)':'var(--line)'};
       border-radius:8px;padding:8px 10px;min-width:235px;background:var(--panel)">
-    <div style="display:flex;align-items:center;gap:6px"><b class="mono" style="color:var(--acc)">${x.id}</b>${reviewBadge(x.approval)}
+    <div style="display:flex;align-items:center;gap:6px"><b class="mono" style="color:var(--acc)">${x.id}</b>${reviewBadge(x.reviewState||x.approval)}
       <span class="dim" style="font-size:10px;margin-left:auto">${esc(x.episode)}</span></div>
     <div style="font-size:12px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(x.place)}</div>
     <div class="dim" style="font-size:10px;margin-top:1px">${esc(x.interior)} · ${esc(x.time)} · ${x.shots} 镜</div>
@@ -1428,8 +1505,8 @@ function sScenes(){
   if(!d){ loadScenes().then(()=>render()); return `<div class="dim">读取分场…</div>`; }
   const s = d.summary||{};
   const rows = (d.scenes||[]).map(x=>{
-    const pct = x.stage>=4?100:x.stage===3?66:x.stage===2?33:8;
-    const color = x.stage>=4?'var(--ok)':x.stage===3?'var(--acc)':x.stage===2?'var(--warn)':'#3a4655';
+    const pct = x.stage>=3?100:x.stage===2?66:x.stage===1?33:8;
+    const color = x.stage>=3?'var(--ok)':x.stage===2?'var(--acc)':x.stage===1?'var(--warn)':'#3a4655';
     return `<tr style="cursor:pointer" onclick="go('shots',{scene:'${x.id}'})">
       <td class="mono" style="color:var(--acc)">${x.id}</td>
       <td class="dim mono" style="font-size:11px">${esc(x.episode)}</td>
@@ -1437,7 +1514,7 @@ function sScenes(){
       <td class="dim" style="font-size:11px">${esc(x.interior)} · ${esc(x.time)}</td>
       <td class="dim mono" style="text-align:center">${x.shots} 镜</td>
       <td class="dim mono" style="text-align:center">${x.duration? x.duration+'s' : '—'}</td>
-      <td style="text-align:center">${x.acting?'<span class="badge b-ok" style="font-size:10px">表演</span>':'<span class="dim">—</span>'}</td>
+      <td style="text-align:center">${x.acting?`<span class="badge b-ok" style="font-size:10px">表演 ${esc(x.acting.version||'')}</span>`:'<span class="dim">—</span>'}</td>
       <td style="text-align:center">${x.planned?'<span class="badge b-acc" style="font-size:10px">规划</span>':'<span class="dim">—</span>'}</td>
       <td style="text-align:center">${x.videos?`<span class="badge b-ok" style="font-size:10px">有片 ${x.videos}</span>`:'<span class="dim">—</span>'}</td>
       <td style="width:110px"><div class="bar" style="margin:0"><i style="width:${pct}%;background:${color}"></i></div>
@@ -1515,7 +1592,12 @@ function storyboardAssetsPanel(){
 }
 
 function shotBadge(x){
-  const st = x.approval || {}, r = st.record;
+  const st = x.reviewState || x.approval || {}, r = st.record;
+  if(st.status==='pending') return '<span class="badge b-warn" style="font-size:10px">待复核</span>';
+  if(st.status==='revise') return '<span class="badge b-warn" style="font-size:10px">需修改</span>';
+  if(st.status==='hold') return '<span class="badge b-mut" style="font-size:10px">待定</span>';
+  if(st.status==='unreviewed') return '<span class="badge b-mut" style="font-size:10px">未审</span>';
+  if(st.status==='pass') return '<span class="badge b-ok" style="font-size:10px">通过</span>';
   if(!r) return '<span class="badge b-mut" style="font-size:10px">未审</span>';
   if(st.stale) return '<span class="badge b-bad" style="font-size:10px">已失效</span>';
   if(r.verdict==='pass') return '<span class="badge b-ok" style="font-size:10px">通过</span>';
@@ -1528,7 +1610,7 @@ async function approveShot(scene, shot, verdict){
   if(verdict !== 'pass'){ note = prompt('意见（可空，会写进审批记录）') || ''; }
   const cur = ((SHOTS[scene]||{}).shots||[]).find(s=>s.id===shot) || {};
   const r = await fetch('/api/approval', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({kind:'shot', target: scene+'/'+shot, verdict, path: cur.source || null,
+    body: JSON.stringify({kind:'shot', target: 'shot:'+scene+'/'+shot, verdict, path: cur.source || null,
                           scope:{scene, shot}, notes: note ? [{text:note}] : []})});
   const j = await r.json();
   if(!r.ok) return toast(j.error || '记录失败');
@@ -1553,9 +1635,9 @@ function shotApprovalBar(scene){
     </div></div>`).join("");
   return `<div class="panel" style="margin-bottom:14px;border-color:${passed===sh.length?'var(--ok)':'var(--warn)'}">
     <div class="ph"><span>镜头确认 · ${scene}</span>
-      <span class="dim">已通过 ${passed}/${sh.length} · 覆盖这些镜头的生成单元才允许提交</span></div>
+      <span class="dim">已通过 ${passed}/${sh.length} · revise/hold 阻断覆盖单元；未审为黄灯</span></div>
     <div class="pb" style="display:flex;gap:8px;flex-wrap:wrap">${cards}</div>
-    <div class="dim" style="padding:0 13px 10px;font-size:11px">生成门禁：提示词版本已确认 + 该单元覆盖的每个镜头都是“通过”；缺一项提交会被 400 拒绝并点名。</div>
+    <div class="dim" style="padding:0 13px 10px;font-size:11px">生成门禁：场次证据有效 + 提示词已确认 + 覆盖镜头无 revise/hold；未审黄灯会写进批次备注，服务端仍会 400 点名。</div>
   </div>`;
 }
 
@@ -1708,12 +1790,8 @@ function sShots(){
   }
   const rows = sh.map(x=>{
     const open = state.shotOpen === x.id;
-    const ap = (x.approval||{}).record ? x.approval.record.verdict : '';
-    const badge = ap==='pass'?'<span class="badge b-ok" style="font-size:9.5px">已通过</span>'
-      : ap==='revise'?'<span class="badge b-warn" style="font-size:9.5px">需修改</span>'
-      : ap==='hold'?'<span class="badge b-mut" style="font-size:9.5px">待定</span>'
-      : '<span class="dim" style="font-size:9.5px">未审核</span>';
-    return `<tr style="cursor:pointer" onclick="toggleShot('${esc(x.id)}')">
+    const badge = shotBadge(x);
+    return `<tr style="cursor:pointer" onclick="openShot('${scene}','${esc(x.id)}')">
       <td class="mono" style="color:var(--acc);white-space:nowrap">${x.id}<div class="dim" style="font-size:9.5px">${esc(x.unit||'')}</div></td>
       <td style="font-size:12px">${esc(x.title||'')}</td>
       <td class="dim mono" style="text-align:center;white-space:nowrap">${esc(x.duration||'')}s</td>
@@ -1750,6 +1828,14 @@ function sShots(){
         <tbody>${rows}</tbody></table>
     </div>
   </div>`;
+}
+
+function openShot(scene, id){
+  state.scene = scene;
+  state.shot = id;
+  state.shotOpen = state.shotOpen === id ? null : id;
+  if(typeof writeURL === "function") writeURL(true);
+  render();
 }
 
 function toggleShot(id){
@@ -1888,6 +1974,18 @@ async function decideNeed(scene, fp, decision){
   await loadAssetNeeds(true); render();
 }
 
+async function rejectNeed(scene, fp){
+  const reason = (ANE.reason[fp] !== undefined ? ANE.reason[fp] : (document.getElementById('needReason-'+fp)||{}).value) || '';
+  const ok = confirm('不采纳并关闭这条需求？\n\n确定 = 不补了：08 回填/重跑时把对应「待补」删掉，门禁随之解除。\n取消 = 什么都不改。');
+  if(!ok) return;
+  const r = await fetch('/api/asset-needs/decision',{method:'POST',headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({scene, fp, decision:'drop', reason})});
+  const j = await r.json();
+  if(!r.ok) return toast(j.error||'保存失败');
+  toast('已关闭（不补）；点「回填出新版 08」把待补删掉');
+  await loadAssetNeeds(true); render();
+}
+
 async function toggleNeedCheck(scene, fp, item, done){
   const r = await fetch('/api/asset-needs/check',{method:'POST',headers:{'Content-Type':'application/json'},
     body: JSON.stringify({scene, fp, item, done})});
@@ -1927,7 +2025,8 @@ function needCard(scene, n){
         onclick="acceptNeed('${esc(scene)}','${esc(n.fp)}','${esc(n.type)}')">采纳并建槽</button>
       <button class="btn ghost" style="font-size:10px;padding:2px 9px" title="这条已经有人出过图？直接挂钩现有资产"
         onclick="openReuse('${esc(scene)}','${esc(n.fp)}','${esc(n.type)}')">复用现有</button>
-      <button class="btn ghost" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(scene)}','${esc(n.fp)}','reject')">不采纳</button>
+      <button class="btn ghost" style="font-size:10px;padding:2px 9px" title="不补这条素材：关闭需求，回填时删掉对应待补"
+        onclick="rejectNeed('${esc(scene)}','${esc(n.fp)}')">不采纳（不补）</button>
       <button class="btn ghost" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(scene)}','${esc(n.fp)}','revise')">改需求</button>
       <button class="btn ghost" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(scene)}','${esc(n.fp)}','hold')">暂缓</button>
       <button class="btn ghost" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(scene)}','${esc(n.fp)}','reset')">撤销</button>
@@ -2655,7 +2754,7 @@ let FF = {data:null, scene:null, pick:{}};
 async function loadFirst(scene, force){
   if(!force && FF.data && FF.scene===scene) return FF.data;
   try{ FF.data = await (await fetch('/api/firstframe/shots?scene='+encodeURIComponent(scene))).json(); FF.scene=scene; }
-  catch(e){ FF.data={shots:[],error:String(e)}; }
+  catch(e){ FF.data={shots:[],error:String(e)}; FF.scene=scene; }
   return FF.data;
 }
 
@@ -2735,6 +2834,11 @@ function sFirst(){
   if(!FF.data || FF.scene!==scene){ loadFirst(scene).then(()=>render()); return '<div class="dim">读取首帧…</div>'; }
   const tabs=(d.scenes||[]).map(x=>`<span onclick="go('first',{scene:'${x.id}'})" style="cursor:pointer;padding:4px 9px;border-radius:6px;font-size:11px;
     border:1px solid ${x.id===scene?'var(--acc)':'var(--line)'};color:${x.id===scene?'var(--acc)':'#8b95a6'}">${x.id}</span>`).join(" ");
+  if(FF.data.error){
+    return `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${tabs}</div>
+      <div class="panel"><div class="ph"><span>首帧</span><span class="badge b-bad">读取失败</span></div>
+      <div class="pb dim" style="font-size:12.5px">${esc(FF.data.error)}<br><button class="btn acc" style="margin-top:10px" onclick="loadFirst('${scene}',true).then(()=>render())">重试</button></div></div>`;
+  }
   const cards=(FF.data.shots||[]).map(sh=>{
     const refs=sh.refs||[];
     let picked=FF.pick[sh.id];
@@ -2778,9 +2882,19 @@ function sFirst(){
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">${cands||'<div class="dim" style="font-size:11px">还没有首帧候选。</div>'}</div>
       </div></div>`;
   }).join("");
+  const legacy=(FF.data.legacyCandidates||[]);
+  const legacyHtml=legacy.length?`<details class="panel" style="margin-top:10px">
+    <summary class="ph" style="cursor:pointer"><span>旧档（未归属）</span><span class="dim">${legacy.length} 张 · 不自动采用</span></summary>
+    <div class="pb" style="display:flex;gap:8px;flex-wrap:wrap">
+      ${legacy.map(x=>`<div style="width:180px">
+        <img src="/api/proj/file?p=${encodeURIComponent(x.file)}" style="width:100%;height:100px;object-fit:cover;border-radius:6px;border:1px solid var(--line)">
+        <div class="mono dim" style="font-size:10px;margin-top:3px">${esc(x.shot)} · ${esc(x.name)}</div>
+        <div class="dim" style="font-size:9.5px">旧镜号，需人工指定目标镜后才可用（批 2）</div>
+      </div>`).join("")}
+    </div></details>`:"";
   return `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${tabs}</div>
     <div class="dim" style="font-size:11.5px;margin-bottom:10px">首帧从 09a 镜头表的「首帧硬状态 + 景别/光线 + 资产描述符」拼提示词；候选落 制作运行/首帧候选；不改 09 文件。</div>
-    ${cards}`;
+    ${cards}${legacyHtml}`;
 }
 
 /* ---------- 出图 / 改图 · 本地 H3 Image ---------- */
@@ -3249,6 +3363,9 @@ function sFlow(onlyStage){
         ${(st.depWarnings||[]).length?`<div style="margin-bottom:8px;padding:7px 9px;border:1px solid var(--warn);border-radius:6px;
             font-size:11px;color:var(--warn);line-height:1.6">
             依赖尚未确认：${st.depWarnings.map(esc).join('；')}</div>`:''}
+        ${st.recompileNote?`<div style="margin-bottom:8px;padding:7px 9px;border:1px solid var(--warn);border-radius:6px;
+            font-size:11px;color:var(--warn);line-height:1.6">
+            <b>提示词需要重编：</b>${esc(st.recompileNote)}</div>`:''}
         ${(st.newFiles||[]).length?`<div style="margin-bottom:8px;padding:6px 9px;border:1px solid var(--warn);border-radius:6px;
             font-size:11px;color:var(--warn)">
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -3508,7 +3625,7 @@ function sStageBody(no){
         : lo==='stale'?'<span class="badge b-bad" style="font-size:9.5px">确认失效</span>':'');
     return `<tr>
       <td><span class="badge" style="font-size:10px;border-color:${c};color:${c}">${ART_LABEL[eff]||eff}</span></td>
-      <td><div style="font-size:12.5px">${esc(artName(a.kind))}${a.scope?' <span class="dim">· '+esc(a.scope)+'</span>':''} ${localBadge}${artPicker(g)}</div>
+      <td><div style="font-size:12.5px">${esc(artName(a.kind))}${a.scope?' <span class="dim">· '+esc(a.scope)+'</span>':''} ${localBadge}${a.recompileNote?`<span class="badge b-warn" style="font-size:9.5px" title="${esc(a.recompileNote)}">需重编</span>`:''}${artPicker(g)}</div>
           <div class="mono dim" style="font-size:10.5px;cursor:pointer;text-decoration:underline dotted"
             onclick="viewInline('${esc(a.path)}')">${esc(a.path)}</div>
           ${(/minimax-h3/.test(a.path||'') && /-v\d{3}\.md$/.test(a.path||''))
@@ -3567,77 +3684,6 @@ function sStage(){
 }
 
 /* ---------- 待确认 ---------- */
-function sPending(){
-  const d = STG.data;
-  if(!d){ if(!STG.loading) loadStages().then(()=>render()); return `<div class="dim">读取中…</div>`; }
-  const drafts = (d.artifacts||[]).filter(a=>a.status==='draft' && (a.local&&a.local.local)!=='confirmed');
-  const localDone = (d.artifacts||[]).filter(a=>a.status==='draft' && (a.local&&a.local.local)==='confirmed');
-  const rows = artGrouped(drafts).map(g=>{
-    const a = g.selected;
-    const stale = (a.staleDeps||[]).length;
-    return `<tr>
-      <td class="mono dim" style="width:40px">${a.stage}</td>
-      <td><div style="font-size:12.5px">${esc(artName(a.kind))}${artPicker(g)}</div>
-          <div class="mono dim" style="font-size:10.5px;cursor:pointer;text-decoration:underline dotted"
-            onclick="viewInline('${esc(a.path)}')">${esc(a.path)}</div>
-          ${g.drafts.length>1?`<div class="dim" style="font-size:10px">同族 ${g.drafts.length} 个候选；先选一版再确认</div>`:''}</td>
-      <td class="dim" style="font-size:11px">${esc(a.scope||"—")}</td>
-      <td style="text-align:center">${stale?`<span class="badge b-warn" style="font-size:10px">依赖 ${stale}</span>`:'<span class="dim">—</span>'}</td>
-      <td style="text-align:right">
-        <button class="btn ok" style="font-size:11px;padding:3px 10px" onclick="confirmArt('${esc(a.path)}','pass')">确认 ${(()=>{const m=(a.path||'').match(/-v(\d{3})/);return m?'v'+m[1]:'当前版';})()} 为当前版</button>
-        <button class="btn warn" style="font-size:11px;padding:3px 10px" onclick="confirmArt('${esc(a.path)}','revise')">退回</button></td>
-    </tr>`;
-  }).join("");
-  const s = d.summary||{};
-  const kpis = `<div class="grid4" style="margin-bottom:14px">
-    <div class="card"><div class="muted" style="font-size:12px">成果总数</div><div class="kpi">${s.total||0}</div></div>
-    <div class="card"><div class="muted" style="font-size:12px">登记确认</div><div class="kpi" style="color:var(--ok)">${s.confirmed||0}</div>
-      <div class="dim" style="font-size:10.5px;margin-top:3px">仅本地确认 ${s.localConfirmed||0} · 下游不可用</div></div>
-    <div class="card"><div class="muted" style="font-size:12px">待确认</div><div class="kpi" style="color:var(--warn)">${drafts.length}</div>
-      <div class="dim" style="font-size:10.5px;margin-top:3px">登记草稿 ${s.draft||0} · 仅本地 ${localDone.length}</div></div>
-    <div class="card"><div class="muted" style="font-size:12px">异常</div>
-      <div class="kpi" style="color:${(s.modified||0)+(s.missing||0)+(s.staleDeps||0)?'var(--bad)':'var(--dim)'}">${(s.modified||0)+(s.missing||0)+(s.staleDeps||0)}</div>
-      <div class="dim" style="font-size:11px;margin-top:3px">改动 ${s.modified||0} · 缺失 ${s.missing||0} · 失效依赖 ${s.staleDeps||0}</div></div>
-  </div>`;
-  const unreg = (d.unregistered||[]);
-  const unregHtml = unreg.length ? `<div class="panel" style="margin-top:14px">
-    <div class="ph"><span>未登记的文档</span><span class="dim">目录里有文件，但 artifact-state.json 里没有记录 · 可在工作台直接确认（记在制作运行/approvals.jsonl）</span></div>
-    <div class="pb"><table>
-      <thead><tr><th style="width:40px">阶段</th><th>文件</th><th style="width:110px">修改时间</th>
-        <th style="width:70px;text-align:right">大小</th><th style="width:90px;text-align:center">本地状态</th>
-        <th style="width:130px;text-align:right">操作</th></tr></thead>
-      <tbody>${unreg.map(u=>{
-        const lo=(u.local&&u.local.local)||'none';
-        const badge = lo==='confirmed'?'<span class="badge b-ok" style="font-size:10px">已确认</span>'
-                    : lo==='rejected'?'<span class="badge b-warn" style="font-size:10px">已退回</span>'
-                    : lo==='stale'?'<span class="badge b-bad" style="font-size:10px">确认已失效</span>'
-                    : '<span class="badge b-mut" style="font-size:10px">未确认</span>';
-        return `<tr>
-        <td class="mono dim">${u.stage}</td>
-        <td class="mono" style="font-size:11px;cursor:pointer;text-decoration:underline dotted"
-            onclick="viewInline('${esc(u.path)}')">${esc(u.path)}</td>
-        <td class="dim mono" style="font-size:11px">${esc(u.time)}</td>
-        <td class="dim mono" style="text-align:right;font-size:11px">${u.sizeKB} KB</td>
-        <td style="text-align:center">${badge}</td>
-        <td style="text-align:right;width:130px">
-          <button class="btn ok" style="font-size:10.5px;padding:2px 8px" onclick="confirmArt('${esc(u.path)}','pass')">确认</button>
-          <button class="btn warn" style="font-size:10.5px;padding:2px 8px" onclick="confirmArt('${esc(u.path)}','revise')">退回</button>
-        </td></tr>`;}).join("")}</tbody></table></div></div>` : "";
-  const localHtml = localDone.length ? `<div class="panel" style="margin-top:14px">
-    <div class="ph"><span>仅本地确认，未进登记</span><span class="dim">${localDone.length} 项 · 下游不可用；请确认选中版本登记入表</span></div>
-    <div class="pb"><table><thead><tr><th style="width:40px">阶段</th><th>成果</th><th style="width:150px">确认时间</th><th style="width:100px;text-align:right">操作</th></tr></thead>
-      <tbody>${localDone.map(a=>`<tr><td class="mono dim">${a.stage}</td>
-        <td class="mono" style="font-size:11px">${esc(a.path)}</td>
-        <td class="dim mono" style="font-size:11px">${esc((a.local&&a.local.at)||'—')}</td>
-        <td style="text-align:right"><button class="btn ok" style="font-size:10.5px;padding:2px 8px" onclick="confirmArt('${esc(a.path)}','pass')">登记入表</button></td></tr>`).join("")}</tbody></table></div></div>` : "";
-  return kpis + `<div class="panel">
-    <div class="ph"><span>待确认</span><span class="dim">${drafts.length} 项草稿 · 确认后同步 artifact-state 登记表</span>
-      <a class="btn ghost" style="font-size:11px;padding:2px 9px;text-decoration:none" href="/api/reviews/export" download>导出审核单</a></div>
-    <div class="pb">${drafts.length?`<table><thead><tr><th style="width:40px">阶段</th><th>成果</th>
-      <th style="width:150px">范围</th><th style="width:80px;text-align:center">依赖</th>
-      <th style="width:150px;text-align:right">操作</th></tr></thead><tbody>${rows}</tbody></table>`:'<div class="dim" style="font-size:12.5px">没有待确认的成果。</div>'}</div></div>` + localHtml + unregHtml;
-}
-
 /* ---------- 成果清单 ---------- */
 function sArts(){
   const d = STG.data;
@@ -3658,11 +3704,14 @@ function sArts(){
 }
 
 /* ---------- 校验 ---------- */
-let SKILLS = {data:null, loading:false};
+let SKILLS = {data:null, loading:false, err:null};
 
 async function loadSkills(force){
   if(SKILLS.data && !force) return SKILLS.data;
-  try{ SKILLS.data = await (await fetch('/api/skills/status')).json(); }catch(e){ SKILLS.data = null; }
+  SKILLS.loading = true;
+  try{ SKILLS.data = await (await fetch('/api/skills/status')).json(); SKILLS.err=null; }
+  catch(e){ SKILLS.data = null; SKILLS.err = String(e); }
+  SKILLS.loading = false;
   return SKILLS.data;
 }
 
@@ -3678,6 +3727,10 @@ async function syncSkills(){
 function sVerify(){
   const d = STG.data;
   if(!d){ if(!STG.loading) loadStages().then(()=>render()); return `<div class="dim">读取中…</div>`; }
+  if(!SKILLS.data && !SKILLS.loading && !SKILLS.err){
+    SKILLS.loading = true;
+    loadSkills().then(()=>{ SKILLS.loading=false; render(); });
+  }
   const bad = (d.artifacts||[]).filter(a=>a.fileState!=='ok' || (a.staleDeps||[]).length);
   const s = d.summary||{};
   const rows = bad.map(a=>`<tr>
@@ -3696,7 +3749,7 @@ function sVerify(){
   </div>
   <div class="panel"><div class="ph"><span>项目技能</span>
     <span class="dim">.agents/skills-upstream · 缺的补、改过的不覆盖</span></div>
-    <div class="pb">${(()=>{ const k = SKILLS.data; if(!k) return '<div class="dim" style="font-size:12.5px">读取中…</div>';
+    <div class="pb">${(()=>{ const k = SKILLS.data; if(SKILLS.err) return `<div class="dim" style="font-size:12.5px;color:var(--bad)">读取技能失败：${esc(SKILLS.err)} <button class="btn ghost" style="font-size:10px;padding:1px 8px" onclick="SKILLS.err=null;SKILLS.data=null;render()">重试</button></div>`; if(!k) return '<div class="dim" style="font-size:12.5px">读取中…</div>';
       const miss = (k.missing||[]).length, diff = (k.diff||[]).length, ok = (k.ok||[]).length;
       return `<div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;font-size:12px">
         <span>一致 <b style="color:var(--ok)">${ok}</b></span>
@@ -5361,13 +5414,49 @@ function paint(sel, html){
   return true;
 }
 
+function ctxbarHtml(){
+  let sc=null;
+  try{ sc=((typeof SCN!=="undefined"&&SCN.data&&SCN.data.scenes)||[]).find(x=>x.id===state.scene); }catch(e){}
+  const rs=(sc&&sc.reviewState)||{};
+  const label={pass:"通过",pending:"待复核",revise:"需修改",hold:"待定",unreviewed:"未审"}[rs.status]||"";
+  const color={pass:"var(--ok)",pending:"var(--warn)",revise:"var(--bad)",hold:"var(--warn)",unreviewed:"var(--dim)"}[rs.status]||"var(--dim)";
+  return `<div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:8px 14px;margin-bottom:10px;
+    border:1px solid var(--line);border-radius:9px;background:var(--panel);font-size:12px">
+    <span class="dim">项目</span><b>有谁共鸣2</b>
+    <span class="dim">集</span><b class="mono">${esc(state.ep||"—")}</b>
+    <span class="dim">场</span><b class="mono" style="color:var(--acc)">${esc(state.scene||"—")}</b>
+    <span class="dim">镜</span><b class="mono">${esc(state.shot||"全场")}</b>
+    ${label?`<span style="margin-left:auto;color:${color}">场次 ${label}</span>`:""}
+  </div>`;
+}
+function bootErrorPanel(){
+  const msg=String(window.__BOOT_ERROR||"未知错误");
+  return `<div class="panel" style="max-width:760px;margin:30px auto">
+    <div class="ph"><span>无法读取项目数据</span><span class="badge b-bad">启动失败</span></div>
+    <div class="pb">
+      <div class="dim" style="font-size:13px;line-height:1.9">项目数据没有读出来，页面停在这里，不会显示空白假数据。<br>
+        错误：<span class="mono">${esc(msg)}</span></div>
+      <div style="margin-top:14px;display:flex;gap:8px">
+        <button class="btn acc" onclick="location.reload()">重试</button>
+        <button class="btn ghost" onclick="window.__BOOT_ERROR=null;location.reload()">清除错误并重试</button>
+      </div>
+    </div></div>`;
+}
 function render(){
   // 查看器打开时不再整页跳过：paint() 只替换真正变化的区域，
   // 内容不变就完全不碰 DOM；变化时也会还原滚动与展开态。
   const scroller = document.scrollingElement || document.documentElement;
+  if(window.__BOOT_ERROR){
+    nav();
+    paint("#ctxbar", "");
+    paint("#statusbar", "");
+    paint("#pageBody", bootErrorPanel());
+    return;
+  }
   const keepY = scroller ? scroller.scrollTop : 0;
   nav();
   paint("#epsel", sEpSel());
+  paint("#ctxbar", ctxbarHtml());
   if(document.getElementById("projsel")) paint("#projsel", sProjSel());
   { const el = document.getElementById("bannerStat");
     const txt = `${S.scenes} 场 · ${S.shots} 镜 · ${fmt(S.totalDur)} · 断链 ${S.brokenOcc} 处`;
@@ -5395,8 +5484,6 @@ function render(){
     html = sBackend();
   } else if (state.tab === "stage") {
     html = sStage();
-  } else if (state.tab === "pending") {
-    html = sPending();
   } else if (state.tab === "arts") {
     html = sArts();
   } else if (state.tab === "verify") {

@@ -80,15 +80,76 @@ def material_map(project: Path, scene: str) -> dict:
     return out
 
 
+def _latest_units_path(project: Path, scene: str):
+    """当前确认版 units；没有登记时取最大 vNNN，绝不取字典序第一。"""
+    try:
+        import gate
+        return gate.current_units_path(project, scene)
+    except Exception:
+        d = project / PLAN_DIR / scene
+        best = None
+        if d.is_dir():
+            for f in d.glob("units-v*.md"):
+                m = re.match(r"units-v(\d{3})\.md$", f.name)
+                if m and f.is_file() and (best is None or int(m.group(1)) > best[0]):
+                    best = (int(m.group(1)), f)
+        return best[1] if best else None
+
+
 def _units_rows(project: Path, scene: str):
-    """用 unitslib 解析单元表，避免重复实现与读错第二张表。"""
+    """用 unitslib 解析当前确认版单元表，避免重复实现与读错第二张表。"""
     import unitslib
-    d = project / PLAN_DIR / scene
-    f = next(iter(sorted(d.glob("units-v*.md"))), None) if d.is_dir() else None
+    f = _latest_units_path(project, scene)
     if not f:
         return [], None
     header, rows = unitslib.parse_table(f.read_text(encoding="utf-8"))
     return rows, unitslib
+
+
+def _acting_info(project: Path, scene: str):
+    """当前 08 表演主稿：路径/版本/状态；只读。"""
+    try:
+        import gate
+        f = gate.current_acting_path(project, scene)
+    except Exception:
+        f = None
+    if not f:
+        return None
+    m = re.search(r"-v(\d{3})(?:-\d+)?\.md$", f.name)
+    return {"path": str(f.relative_to(project)), "version": f"v{m.group(1)}" if m else "",
+            "status": "current"}
+
+
+def unit_details(project: Path, scene: str) -> dict:
+    """按单元视图：当前 units 的 5 个单元 + 09 参考/结果/活动状态。"""
+    import vjobs
+    f = _latest_units_path(project, scene)
+    rows, U = _units_rows(project, scene)
+    ops = {u["id"]: u for u in vjobs.parse_units(project, scene)}
+    jobs = vjobs.list_jobs(project=project)
+    out = []
+    for r in rows:
+        uid = U.cell(r, "单元").strip()
+        shots = U.cell(r, "内部镜号").strip()
+        raw = U.cell(r, "时长").strip()
+        try:
+            sec = float(raw)
+        except Exception:
+            sec = None
+        op = ops.get(uid) or {}
+        result_dir = project / "09-镜头与视频提示词/生成结果" / scene / uid
+        done = len(list(result_dir.glob("*.mp4"))) if result_dir.is_dir() else 0
+        running = any(j.get("unit") == uid and j.get("status") in
+                      ("queued", "dispatched", "running", "starting") for j in jobs)
+        out.append({
+            "id": uid, "shots": shots, "seconds": sec,
+            "frames": U.cell(r, "帧数").strip(),
+            "cut": U.cell(r, "切点").strip(), "inner": shots,
+            "refs": op.get("refs") or [], "audios": op.get("audios") or [],
+            "chainFrom": op.get("chainFrom"), "zh": op.get("zh") or "",
+            "done": done, "running": running,
+        })
+    return {"scene": scene, "source": f.name if f else "", "units": out}
 
 
 def _split_assets(raw: str) -> list:
@@ -125,6 +186,7 @@ def unit_refs(project: Path, scene: str) -> dict:
                 img = (rec.get("image") or "").strip()
                 if img and img not in imgs:
                     imgs.append(img)
+                aid = str(aid).split("--")[-1]
                 if aid not in aids:
                     aids.append(aid)
         for sid in shots:
@@ -174,6 +236,13 @@ def shot_details(project: Path, scene: str) -> list:
     d = project / PLAN_DIR / scene
     if not d.is_dir():
         return []
+    try:
+        import gate
+        cur = gate.current_storyboard_path(project, scene)
+    except Exception:
+        cur = None
+    if cur:
+        return _storyboard_records(project, scene, cur)
     boards = sorted(d.glob("storyboard-v*.md"))
     if boards:
         return _storyboard_records(project, scene, boards[-1])
@@ -237,16 +306,23 @@ def build(project: Path) -> dict:
     for s in scenes:
         shots = shot_details(project, s["id"])
         st = scene_status(project, s["id"])
+        act = _acting_info(project, s["id"])
         s.update({
             "shots": len(shots),
             "duration": sum(x["duration"] for x in shots) if shots else 0,
             "shotList": [{"id": x["id"], "duration": x["duration"]} for x in shots],
+            "acting": act,
             **st,
         })
-        # 阶段推进度：1 未开始 → 3 有镜头规划 → 4 已出片（08 现在就是镜头规划，没有单独表演页）
-        if st["videos"]: s["stage"] = 4
-        elif st["planned"]: s["stage"] = 3
-        else: s["stage"] = 1
+        # 0 未开始 / 1 已写表演 / 2 已拆镜 / 3 已出片；UI 的 STAGE_STEPS 是 0-based
+        if st["videos"]:
+            s["stage"] = 3
+        elif st["planned"]:
+            s["stage"] = 2
+        elif act:
+            s["stage"] = 1
+        else:
+            s["stage"] = 0
     episodes = {}
     for s in scenes:
         episodes.setdefault(s["episode"], []).append(s["id"])

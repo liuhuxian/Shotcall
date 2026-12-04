@@ -16,6 +16,7 @@ from tempfile import mkdtemp
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import artifacts
 import assetsdb
 import flow
 
@@ -52,6 +53,8 @@ BLOCK = {"schemaVersion": 1, "units": [{
         {"index": 2, "label": "L02--L02-A", "assetId": "L02--L02-A", "role": "scene"},
     ],
     "referenceAudios": [],
+    "sourceGenerationUnits": "08-镜头规划/N001/units-v003.md",
+    "sourceShotPlan": "08-镜头规划/N001/storyboard-v003.md",
 }]}
 
 
@@ -198,6 +201,33 @@ def main():
     check("认可下游时先恢复上游台账", st5[led] == "已确认-当前", st5)
     check("下游 09 随之恢复", st5[nine["path"]] == "已确认-当前", st5)
     check("返回里带上游认可清单", led in (out4.get("upstream") or []), out4)
+
+    print("= 09 内容来源检查 =")
+    p5 = make_project([("C01-A", "07-图像资产/候选图片/c01.png"),
+                       ("L02-A", "07-图像资产/候选图片/l02.png")])
+    (p5 / "08-镜头规划/N001/units-v004.md").write_text(UNITS, encoding="utf-8")
+    st5 = json.loads((p5 / "00-项目管理/artifact-state.json").read_text(encoding="utf-8"))
+    st5["artifacts"].append({"kind": "08 生成单元", "scope": "N001",
+                             "path": "08-镜头规划/N001/units-v004.md",
+                             "status": "已确认-当前", "depends_on": []})
+    nine5 = next(a for a in st5["artifacts"] if a["kind"] == "09 视频提示词")
+    nine5["status"] = "已确认-当前"
+    nine5["depends_on"] = ["08-镜头规划/N001/units-v004.md"]
+    (p5 / "00-项目管理/artifact-state.json").write_text(
+        json.dumps(st5, ensure_ascii=False, indent=1), encoding="utf-8")
+    arts5 = artifacts.build(p5)["artifacts"]
+    item5 = next(a for a in arts5 if a["path"] == nine5["path"])
+    check("提示词仍从旧版 units 编译会被标出",
+          "units-v003" in (item5.get("recompileNote") or ""), item5.get("recompileNote"))
+    s9 = next(x for x in flow.steps_payload(p5, "N001")["steps"] if x["key"] == "09")
+    check("09 卡片给出重跑提示",
+          "重跑 09" in (s9.get("recompileNote") or ""), s9.get("recompileNote"))
+    path9 = p5 / nine5["path"]
+    path9.write_text(path9.read_text(encoding="utf-8").replace("units-v003.md", "units-v004.md"),
+                     encoding="utf-8")
+    arts6 = artifacts.build(p5)["artifacts"]
+    item6 = next(a for a in arts6 if a["path"] == nine5["path"])
+    check("数据块对齐后不再提示", not item6.get("recompileNote"), item6.get("recompileNote"))
 
     print(f"\n通过 {len(PASS)} · 失败 {len(FAIL)}")
     return 0 if not FAIL else 1

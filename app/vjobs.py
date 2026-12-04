@@ -377,6 +377,17 @@ def parse_units(project: Path, scene: str) -> list:
         return []
     txt = f.read_text(encoding="utf-8")
     import unitslib
+    dropped = set()
+    try:
+        import assetneeds as _an
+        for _sc in _an.merged(project):
+            if _sc.get("scene") != scene:
+                continue
+            for _n in _sc.get("needs") or []:
+                if _n.get("drop") or _n.get("status") == "已裁决":
+                    dropped.add(str(_n.get("id")))
+    except Exception:
+        dropped = set()
     # 与流程页共用一套标题解析：管道式与「### U001 + 列表」两种写法都认
     block, _err = shots_block(txt)
     dur_by = {u.get("id"): u.get("duration") for u in (block or []) if isinstance(u, dict)}
@@ -397,7 +408,8 @@ def parse_units(project: Path, scene: str) -> list:
         u["chainFrom"] = s.get("chainFrom")
         u["continuation"] = s.get("continuation")
         u["audioAssetIds"] = s.get("audioAssetIds") or []
-        u["pending"] = s.get("pending") or []
+        u["pending"] = [p for p in (s.get("pending") or [])
+                        if not any(str(p.get("label") or "").find(nid) >= 0 for nid in dropped)]
         u["assetIds"] = [a.split("--")[-1] for a in (s.get("assetIds") or [])]
         if assetsdb:
             for r in u.get("refs") or []:

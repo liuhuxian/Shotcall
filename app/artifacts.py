@@ -6,6 +6,7 @@
 """
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import stages
@@ -119,6 +120,30 @@ def signature(project: Path) -> str:
     return hashlib.sha1("\n".join(parts).encode()).hexdigest()[:16]
 
 
+UNITS_BLOCK = re.compile(r"```shotcall-units\n(.*?)\n```", re.S)
+
+
+def _prompt_block_units(project: Path, rel: str) -> str:
+    """提示词数据块里记录的来源 units 路径（sourceGenerationUnits）。"""
+    try:
+        txt = (project / rel).read_text(encoding="utf-8")
+    except Exception:
+        return ""
+    m = UNITS_BLOCK.search(txt)
+    if not m:
+        return ""
+    try:
+        raw = json.loads(m.group(1))
+    except Exception:
+        return ""
+    units = raw.get("units") if isinstance(raw, dict) else raw
+    srcs = {u.get("sourceGenerationUnits") for u in (units or [])
+            if isinstance(u, dict) and u.get("sourceGenerationUnits")}
+    if not srcs:
+        return ""
+    return sorted(srcs)[-1]
+
+
 def build(project: Path) -> dict:
     """返回 {stages:[...], artifacts:[...], summary:{...}}"""
     reg = load_registry(project)
@@ -224,6 +249,28 @@ def build(project: Path) -> dict:
         # 历史版本不再参与「当前成果」的告警（上面的清空会被这行覆盖，必须放后面）
         if item["status"] == "superseded":
             item["staleDeps"] = []
+
+    # 09 内容来源检查：认可上游只改依赖指向，不改文件内容。
+    # 提示词块里记着它是从哪版 units 编译的；和当前确认的 units 不一致就该重跑 09，
+    # 否则界面会显示「已确认-当前」，却still 用着上一版（待补）的参考图。
+    units_by_scene = {}
+    for pth, it in known.items():
+        if it.get("kind") != "08 生成单元" or it.get("status") != "confirmed":
+            continue
+        sc = it.get("scope") or ""
+        _fam, ver = family_of(pth)
+        if sc not in units_by_scene or ver > units_by_scene[sc][0]:
+            units_by_scene[sc] = (ver, pth)
+    for it in known.values():
+        if not str(it.get("kind") or "").startswith("09") or it.get("status") != "confirmed":
+            continue
+        cur = units_by_scene.get(it.get("scope") or "")
+        if not cur:
+            continue
+        src = _prompt_block_units(project, it.get("path") or "")
+        if src and src != cur[1]:
+            it["recompileNote"] = (f"提示词仍从 {Path(src).name} 编译，当前已确认的是 "
+                                   f"{Path(cur[1]).name}；需要重跑 09 才会用上新场景图")
 
     arts = sorted(known.values(), key=lambda x: (x["stage"], x["path"]))
     known_versions = {}

@@ -38,7 +38,8 @@ def accepted_map(project: Path) -> dict:
 
 
 def first_for_unit(project: Path, scene: str, shots: str):
-    ids = re.findall(r"SH\d{3}", shots or "")
+    # 现行镜号 SC01-S###；SH### 仅作旧数据兜底，不自动换算
+    ids = re.findall(r"SC\d{2}-S\d{3}|SH\d{3}", shots or "")
     m = accepted_map(project)
     for sid in ids:
         r = m.get((scene, sid))
@@ -106,6 +107,7 @@ def shots_payload(project: Path, scene: str):
         ids, refs = [], []
         raw = sh.get("assets") or ""
         for aid in ASSET_ID.findall(raw):
+            aid = aid.split("--")[-1]
             if aid not in ids:
                 ids.append(aid)
         # v2：参考图来自 units 表（资产 ID → 绑定表），比正文里的连续依赖更可靠
@@ -114,12 +116,13 @@ def shots_payload(project: Path, scene: str):
             if img not in [r["file"] for r in refs]:
                 refs.append({"asset": "", "file": img, "version": ""})
         for aid in urec.get("assets") or []:
+            aid = str(aid).split("--")[-1]
             if aid not in ids:
                 ids.append(aid)
         # 08 规划用 R## 编号引用素材，翻译回资产 ID 与图片路径
         for label in re.findall(r"R\d{2}", raw):
             hit = mmap.get(label) or {}
-            aid = (hit.get("asset") or "").split("／")[0].strip()
+            aid = (hit.get("asset") or "").split("／")[0].strip().split("--")[-1]
             if aid and aid not in ids:
                 ids.append(aid)
             if hit.get("file") and hit["file"] not in [r["file"] for r in refs]:
@@ -158,7 +161,16 @@ def shots_payload(project: Path, scene: str):
             "candidates": cands,
             "accepted": rec if rec and (project / rec.get("file", "")).is_file() else None,
         })
-    return {"scene": scene, "place": info.get("place", ""), "shots": out}
+    legacy = []
+    root = candidate_root(project) / scene
+    if root.is_dir():
+        for d in sorted(root.glob("SH[0-9][0-9][0-9]")):
+            for f in sorted(d.glob("*")):
+                if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+                    legacy.append({"shot": d.name, "file": str(f.relative_to(project)),
+                                   "name": f.name, "mtime": int(f.stat().st_mtime)})
+    return {"scene": scene, "place": info.get("place", ""), "shots": out,
+            "legacyCandidates": legacy}
 
 
 def adopt(project: Path, scene: str, shot: str, file: str):

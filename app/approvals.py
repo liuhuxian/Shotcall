@@ -225,6 +225,31 @@ def _hash_state(project, rec) -> tuple:
     return False, sha_now, "有效"
 
 
+def _evidence_state(project, evidence) -> tuple:
+    """检查 evidence.*.path+sha256；旧记录无 evidence 时返回有效。"""
+    if not evidence:
+        return False, "无 evidence"
+    if not isinstance(evidence, dict):
+        return True, "evidence 不是对象"
+    for key, item in evidence.items():
+        if not isinstance(item, dict):
+            return True, f"evidence.{key} 非对象"
+        rel = item.get("path")
+        want = item.get("sha256")
+        if not isinstance(rel, str) or not rel:
+            return True, f"evidence.{key} 缺 path"
+        full = _resolve_rel(project, rel)
+        if full is None or not full.is_file():
+            return True, f"evidence.{key} 文件不存在"
+        try:
+            now = _sha256_file(full)
+        except OSError as exc:
+            return True, f"evidence.{key} 读取失败: {exc}"
+        if want and now != want:
+            return True, f"evidence.{key} 已改动"
+    return False, "有效"
+
+
 def state(project, kind, target) -> dict:
     """返回 ``{record, stale, shaNow, reason}``；无记录时 ``record=None``。
 
@@ -244,6 +269,10 @@ def state(project, kind, target) -> dict:
         stale, sha_now, reason = _hash_state(project, rec)
     else:
         stale, sha_now, reason = False, None, "有效"
+    if not stale and rec.get("evidence"):
+        estale, ereason = _evidence_state(project, rec.get("evidence"))
+        if estale:
+            stale, reason = True, ereason
     return {"record": rec, "stale": stale, "shaNow": sha_now, "reason": reason}
 
 
@@ -303,7 +332,7 @@ def _next_id(records: list, now: datetime) -> str:
 
 
 def append(project, kind, target, verdict, *, path=None, version=None,
-           scope=None, notes=None, by="director") -> dict:
+           scope=None, notes=None, by="director", evidence=None) -> dict:
     """追加一条审批并返回记录。
 
     - ``kind``/``verdict`` 非法、``target`` 为空、文件类缺文件 → ValueError。
@@ -331,10 +360,15 @@ def append(project, kind, target, verdict, *, path=None, version=None,
     else:
         raise ValueError("notes 必须是数组或字符串")
 
+    if evidence is None:
+        evidence = {}
+    if not isinstance(evidence, dict):
+        raise ValueError("evidence 必须是对象")
     try:
-        json.dumps({"scope": scope, "notes": notes}, ensure_ascii=False)
+        json.dumps({"scope": scope, "notes": notes, "evidence": evidence},
+                   ensure_ascii=False)
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"scope/notes 无法序列化为 JSON: {exc}")
+        raise ValueError(f"scope/notes/evidence 无法序列化为 JSON: {exc}")
 
     root = _root(project)
     if not root.is_dir():
@@ -379,6 +413,7 @@ def append(project, kind, target, verdict, *, path=None, version=None,
                     "verdict": verdict,
                     "scope": scope,
                     "notes": notes,
+                    "evidence": evidence,
                     "supersedes": prev["id"] if prev else None,
                     "by": by,
                     "at": now.isoformat(timespec="seconds"),
@@ -416,6 +451,8 @@ def summary(project) -> dict:
         by_verdict[rec["verdict"]] = by_verdict.get(rec["verdict"], 0) + 1
         if rec["kind"] == "file" or rec.get("path"):
             stale, _sha_now, _reason = _hash_state(project, rec)
+            if not stale and rec.get("evidence"):
+                stale, _er = _evidence_state(project, rec.get("evidence"))
             if stale:
                 stale_targets.append(rec["target"])
 

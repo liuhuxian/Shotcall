@@ -846,6 +846,7 @@ def steps_payload(project: Path, scene: str = "N001", episode: str = None):
         s = step_obj
         r = _render(s, project, scene, episode)
         a = r["latest"]
+        blocked_now, warns_now = _dep_gate(project, s, scene, episode)
         out.append({
             "key": s["key"], "no": s["no"], "name": s["name"], "skill": s["skill"],
             "kind": s["kind"], "scope": s["scope"].replace("{scene}", scene),
@@ -865,8 +866,9 @@ def steps_payload(project: Path, scene: str = "N001", episode: str = None):
             "skipped": _last_for(project, "flow-skips.jsonl", s["key"]),
             "canConfirm": bool(a and STATUS.get(a.get("statusText")) == "draft"),
             "canRegister": True,
-            "blocked": _dep_gate(project, s, scene, episode)[0],
-            "depWarnings": _dep_gate(project, s, scene, episode)[1],
+            "blocked": blocked_now,
+            "depWarnings": warns_now,
+            "recompileNote": (a or {}).get("recompileNote"),
             "staleDeps": (_stale_index(project).get((a or {}).get("path")) if a else None) or [],
             "outputs": _outputs(project, step_obj, scene, episode),
         })
@@ -1634,6 +1636,19 @@ def _ready_backfill(project: Path, scene: str) -> dict:
     return out
 
 
+def _dropped_needs(project: Path, scene: str) -> list:
+    """已经不补（已裁决）的需求：回填时把它们对应的「待补」直接删掉。"""
+    import assetneeds as _an
+    out = []
+    for sc in _an.merged(project):
+        if sc.get("scene") != scene:
+            continue
+        for n in sc.get("needs") or []:
+            if n.get("status") == "已裁决" or n.get("drop"):
+                out.append(str(n.get("id")))
+    return out
+
+
 def backfill_units(project: Path, scene: str = "N001") -> dict:
     """把已核对已绑定的补图机械回填进 units，产出新版 08（不调 Agent）。
 
@@ -1657,11 +1672,13 @@ def backfill_units(project: Path, scene: str = "N001") -> dict:
     newv = ver + 1
 
     ready = _ready_backfill(project, scene)
-    if not ready:
+    dropped = _dropped_needs(project, scene)
+    if not ready and not dropped:
         raise ValueError("没有已核对且已绑定的补图：先在补图需求里勾完核对项并绑定图片")
 
     units_rel = cur["08 生成单元"]["path"]
-    txt = (project / units_rel).read_text(encoding="utf-8")
+    original = (project / units_rel).read_text(encoding="utf-8")
+    txt = original
     replaced = []
     for need, aid in ready.items():
         pat = re.compile(r"待补[（(]" + re.escape(need) + r"[^）)\n]*[）)]")
@@ -1669,7 +1686,24 @@ def backfill_units(project: Path, scene: str = "N001") -> dict:
             continue
         txt = pat.sub(aid, txt)
         replaced.append({"need": need, "asset": aid})
-    if not replaced:
+    dropped_applied = []
+    for need in dropped:
+        pat = re.compile(r"[；;]?\s*待补[（(]" + re.escape(need) + r"[^）)\n]*[）)]")
+        if not pat.search(txt):
+            continue
+        lines = []
+        for line in txt.splitlines():
+            if line.startswith("| U") and pat.search(line):
+                cells = line.split("|")
+                for i, c in enumerate(cells):
+                    if pat.search(c):
+                        c2 = pat.sub("", c)
+                        cells[i] = c2 if c2.strip() else " 无 "
+                line = "|".join(cells)
+            lines.append(line)
+        txt = "\n".join(lines) + ("\n" if original.endswith("\n") else "")
+        dropped_applied.append(need)
+    if not replaced and not dropped_applied:
         raise ValueError("units 里已经没有这些需求的「待补」，无需回填")
 
     base = Path(units_rel).parent.as_posix()
@@ -1687,6 +1721,7 @@ def backfill_units(project: Path, scene: str = "N001") -> dict:
         elif kind == "08 素材需求":
             tail = ["", f"## 回填记录（v{newv:03d}）", ""]
             tail += [f"- {r['need']} → {r['asset']}" for r in replaced]
+            tail += [f"- {need} → 不补（已裁决），删掉对应待补" for need in dropped_applied]
             content = content.rstrip() + "\n" + "\n".join(tail) + "\n"
         (project / new_rel).write_text(content, encoding="utf-8")
         created.append((kind, new_rel))
@@ -1705,7 +1740,7 @@ def backfill_units(project: Path, scene: str = "N001") -> dict:
         raise ValueError("新版部分登记失败：" + "；".join(errors[:3]))
     return {"ok": True, "version": f"v{newv:03d}",
             "created": [rel for _, rel in created],
-            "drafts": drafts, "replaced": replaced}
+            "drafts": drafts, "replaced": replaced, "dropped": dropped_applied}
 
 
 def ack_many(project: Path, paths: list) -> dict:

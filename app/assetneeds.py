@@ -228,6 +228,8 @@ def derive_status(rec: dict) -> str:
     if rec.get("void"):
         return S_VOID
     slots = rec.get("slots") or []
+    if rec.get("drop"):
+        return S_SETTLED
     if rec.get("decision") == "reject":
         return S_SETTLED if rec.get("replacedBy") else S_REPLACE
     if not slots:
@@ -722,6 +724,20 @@ def unchecked_assets_for(project: Path, scene: str, unit_ids: list) -> dict:
     return out
 
 
+def _need_dropped(project: Path, scene: str, need_id: str) -> bool:
+    """这条需求已被导演判为「不补（已裁决）」：不再算待补缺口。"""
+    try:
+        for sc in merged(project):
+            if sc.get("scene") != scene:
+                continue
+            for n in sc.get("needs") or []:
+                if n.get("id") == need_id:
+                    return bool(n.get("drop")) or n.get("status") == S_SETTLED
+    except Exception:
+        return False
+    return False
+
+
 def blocked_units(project: Path, scene: str) -> list:
     """哪个单元被哪条需求卡住（按名字匹配待补引用）。"""
     out = []
@@ -748,6 +764,8 @@ def blocked_units(project: Path, scene: str) -> list:
                 if m:
                     if _need_bound(project, scene, m.group(1)):
                         continue      # 已经绑定了资产，这条不再是缺口
+                    if _need_dropped(project, scene, m.group(1)):
+                        continue      # 导演已判「不补」，不再挡生成
                     out.append({"unit": uid, "column": col, "need": m.group(1), "title": m.group(2).strip()})
                 elif "待补" in seg:
                     out.append({"unit": uid, "column": col, "need": "", "title": seg})
@@ -820,8 +838,9 @@ def prompt_block_check(project: Path, scene: str) -> dict:
     units_rel = latest_units_file(project, scene)
     if not units_rel:
         return {"ok": True, "reason": "本场还没有 units，暂不校验"}
-    d09 = project / "09-镜头与视频提示词" / scene
-    blocks = sorted(d09.glob("*.md")) if d09.is_dir() else []
+    d09 = project / "09-镜头与视频提示词" / "视频提示词" / scene
+    blocks = sorted(f for f in d09.glob("*.md") if not f.name.endswith(".zh.md")) \
+        if d09.is_dir() else []
     if not blocks:
         return {"ok": False, "reason": "09 提示词还没生成，先出 09 再生成视频"}
     latest = blocks[-1]
@@ -830,9 +849,23 @@ def prompt_block_check(project: Path, scene: str) -> dict:
     m = re.search(r'"sourceGenerationUnits"\s*:\s*"([^"]+)"', txt)
     if m:
         src = m.group(1)
-    pending = bool(re.search(r'"pendingAssets"\s*:\s*\[\s*[^\]]+\]', txt)) or "待补（" in txt
-    if pending:
-        return {"ok": False, "reason": f"{latest.name} 里还有待补素材，先补完再生成"}
+    # 待补要看数据块里的 pendingAssets，并放过导演已判「不补（已裁决）」的需求
+    pending_need = []
+    mb = re.search(r"```shotcall-units\n(.*?)\n```", txt, re.S)
+    if mb:
+        try:
+            raw = _json.loads(mb.group(1))
+            for u in (raw.get("units") if isinstance(raw, dict) else raw) or []:
+                for pend in u.get("pendingAssets") or []:
+                    label = str(pend.get("label") or "")
+                    mm = re.search(r"(AN\d+)", label)
+                    pending_need.append(mm.group(1) if mm else label)
+        except Exception:
+            pending_need = ["?"] if "pendingAssets" in txt else []
+    open_need = [n for n in pending_need
+                 if not (n.startswith("AN") and _need_dropped(project, scene, n))]
+    if open_need:
+        return {"ok": False, "reason": f"{latest.name} 里还有待补素材（{'、'.join(open_need)}），先补完再生成"}
     if src and src != units_rel:
         return {"ok": False, "reason": f"09 基于 {src}，08 现在是 {units_rel}，09 待重跑"}
     return {"ok": True, "reason": "", "promptFile": str(latest.relative_to(project))}
@@ -855,6 +888,8 @@ def decisions_for_08(project: Path, scene: str) -> str:
                 state = "已绑定" if s.get("bound") else "待出图"
                 lines.append(f"- {n['id']} {n['title']} → {s.get('assetId')}（{state}，"
                              f"用于 {('、'.join(n.get('serves') or []) or '—')}）")
+        elif n["status"] == "已裁决" or n.get("drop"):
+            lines.append(f"- {n['id']} {n['title']} → 不补（已裁决）：08 重跑时把对应「待补」删掉（写无），不得新增替代")
         elif n["status"] == "待替代":
             rep = n.get("replacedBy") or "（未指定替代物，08 不得替换）"
             lines.append(f"- {n['id']} {n['title']} → 不补，用 {rep}")
@@ -898,9 +933,15 @@ def decide(project: Path, scene: str, fp: str, decision: str, reason: str = "",
         for k in ("decision", "reason", "hold", "replacedBy", "checks"):
             rec.pop(k, None)
     else:
-        rec["decision"] = decision
+        rec["decision"] = "reject" if decision == "drop" else decision
         rec["reason"] = reason or ""
-        if decision == "reject":
+        if decision == "drop":
+            # 直接关闭这条需求：08 重跑/回填时把对应待补删掉，不再等替代物
+            rec["drop"] = True
+            rec["replacedBy"] = ""
+            rec.pop("needReplacement", None)
+        elif decision == "reject":
+            rec.pop("drop", None)
             rec["replacedBy"] = replacedBy or ""
             if not rec["replacedBy"]:
                 # 不采纳却没有替代物：记录会停在「待替代」，门禁继续挡

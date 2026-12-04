@@ -15,37 +15,56 @@ ROOT = Path(__file__).resolve().parent
 TPL = ROOT / "ui_src" / "template.html"
 OUT = ROOT / "ui" / "index.html"
 
-BOOT = """let D=null, IMG={}, S=null;
-const loadEp=async(ep)=>{
-  const r=await fetch('/api/data'+(ep?('?ep='+encodeURIComponent(ep)):''));
-  const j=await r.json();
-  D=j.data; IMG=j.images||{}; S=D.stats;
-  state.ep = D.episode;
-  state.scene = (D.scenes[0]||{}).id || null;
-  state.shot = ((D.shots.find(x=>x.motion)||D.shots[0])||{}).id || null;
+BOOT = """let D={episode:null,episodes:[],scenes:[],shots:[],decisions:[],selections:[],files:{},empty:false},
+    IMG={}, S={scenes:0,shots:0,totalDur:0,brokenOcc:0,assetFiles:0};
+const TAB_SET=["stages","scenes","assets","shots","gen","first","backend","pending","verify"];
+function readURL(){
+  const u=new URL(location.href);
+  return {tab:u.searchParams.get("tab"), ep:u.searchParams.get("ep"),
+          scene:u.searchParams.get("scene"), shot:u.searchParams.get("shot")};
+}
+function writeURL(push){
+  try{
+    const u=new URL(location.href);
+    const q={ep:state.ep,scene:state.scene,tab:state.tab};
+    if(state.shot) q.shot=state.shot;
+    for(const [k,v] of Object.entries(q)){
+      if(v) u.searchParams.set(k,v); else u.searchParams.delete(k);
+    }
+    history[push?"pushState":"replaceState"]({}, "", u);
+  }catch(e){}
+}
+const loadBoot=async()=>{
+  const [sc,ov] = await Promise.all([
+    fetch('/api/scenes').then(r=>{ if(!r.ok) throw new Error('scenes HTTP '+r.status); return r.json(); }),
+    fetch('/api/overview').then(r=>r.json()).catch(()=>null),
+  ]);
+  const scenes=sc.scenes||[];
+  if(!scenes.length) throw new Error('项目没有可读场次（/api/scenes 为空）');
+  const ovs=(ov&&ov.scenes)||{};
+  S={...S, scenes:scenes.length, shots:(ov&&ov.shots)||0,
+     totalDur:ovs.totalSeconds||0, brokenOcc:0,
+     assetFiles:(ov&&ov.assets&&ov.assets.total)||0};
+  const u=readURL();
+  const first=scenes[0];
+  const scene=scenes.some(x=>x.id===u.scene)?u.scene:first.id;
+  const row=scenes.find(x=>x.id===scene)||first;
+  state.ep=u.ep||row.episode||first.episode;
+  state.scene=scene;
+  state.shot=u.shot||null;
+  state.tab=TAB_SET.includes(u.tab)?u.tab:"scenes";
+  state.epOpen=false;
   state.verdicts={};
-  (D.decisions||[]).forEach(d=>{
-    if(d.unit) state.verdicts[d.unit.type+"::"+d.unit.id]=d.verdict;
-  });
+  D={episode:state.ep, episodes:[], scenes:[], shots:[], decisions:[],
+     selections:[], files:{}, empty:false};
+  writeURL(false);
+  window.__BOOT_ERROR=null;
   render();
 };
 const BOOT=async()=>{
-  await loadEp();
-  try{
-    const ov = await fetch('/api/overview').then(r=>r.json());
-    if(ov && ov.scenes){
-      S = {...S, scenes: ov.scenes.count, shots: ov.shots, totalDur: ov.scenes.totalSeconds,
-           brokenOcc: 0, assetFiles: (ov.assets||{}).total || 0};
-    }
-  }catch(e){}
-  render();                                        // 用 overview 覆盖 S 后立即重绘，避免首屏 0 场
-  if(!TICK) TICK = setInterval(pollTick, 3000);   // 全局 3 秒轮询：算力页与其它页共用
-  try{
-    const h = await fetch('/api/health').then(r=>r.json());
-    if (h.stateDir && h.project && !String(h.stateDir).startsWith(String(h.project))){
-      window.__STATE_WARN = '记录在 ' + h.stateDir + '，不在项目内；项目恢复可写后会自动迁移。';
-    }
-  }catch(e){}
+  try{ await loadBoot(); }
+  catch(e){ window.__BOOT_ERROR=String((e&&e.message)||e); render(); return; }
+  if(!TICK) TICK=setInterval(pollTick,3000);
 };"""
 
 PICK = r'''/* ---------- 挑片（真实候选） ---------- */
@@ -237,6 +256,7 @@ def main():
     assert old in t, "模板占位未找到"
     t = t.replace(old, BOOT)
 
+    # state 已在模板里改成 scene:null/shot:null；这里保留兼容替换
     t = t.replace('scene:D.scenes[0].id, shot:"SHOT-EP002-SC001-03A",',
                   'scene:null, shot:null,')
 
