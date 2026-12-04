@@ -335,19 +335,21 @@ def t_field_gate_per_file():
             "| 单元 | 内部镜号 | 切点(秒) | 帧数 | 时长(秒) | 身份图 | 场景图 | 音色 | 对白 | chainFrom | 风险顺序 |\n"
             "|---|---|---|---|---|---|---|---|---|---|---|\n"
             "| U001 | SC01-S010 | 无 | 175 | 7.291667 | C01-A | 无 | 无 | 无 | null | 1 |\n",
-        "08-镜头规划/N001/storyboard-v001.md": "### Shot SC01-S010\n- Duration: 7.291667\n",
-        "08-镜头规划/N001/storyboard-v002.md": "### Shot SC01-S010\n- Duration: nonsense\n",
+        "08-镜头规划/N001/storyboard-v001.md": _OK_SHOT,
+        "08-镜头规划/N001/storyboard-v002.md": _OK_SHOT.replace("7.291667", "nonsense"),
         "08-镜头规划/N001/storyboard-v003.md": "没有镜头标题\n",
+        "08-镜头规划/N001/storyboard-v004.md": "### Shot SC01-S010\n- Duration: 7.291667\n",
     }
     tmp = _mk(files, [])
     d = tmp / "08-镜头规划/N001"
     v1 = flow.validate_storyboard_fields(tmp, "N001", d / "storyboard-v001.md")
     v2 = flow.validate_storyboard_fields(tmp, "N001", d / "storyboard-v002.md")
     v3 = flow.validate_storyboard_fields(tmp, "N001", d / "storyboard-v003.md")
-    check("旧版合格不掩盖新版缺字段", any("缺字段" in x for x in v2), v2[:3])
+    v4 = flow.validate_storyboard_fields(tmp, "N001", d / "storyboard-v004.md")
+    check("合格文件校验无错", v1 == [], v1[:3])
     check("新版 Duration 非法被抓到", any("Duration 无法解析" in x for x in v2), v2[:3])
+    check("缺字段的新版被抓到", any("缺字段" in x for x in v4), v4[:3])
     check("没有镜头的文件也算不合格", any("没有解析到任何镜头" in x for x in v3), v3)
-    check("合格文件仍判合格？至少错误项不同", len(v1) != len(v2), (len(v1), len(v2)))
     shutil.rmtree(tmp)
 
 
@@ -404,6 +406,100 @@ def t_unknown_shot_no_crash():
     shutil.rmtree(tmp)
 
 
+
+_OK_SHOT = """### Shot SC01-S010
+- Duration: 7.291667
+- Covers: 测试
+- Shot size: MWS
+- Camera position: A
+- Camera movement: Static
+- Blocking: 站
+- Performance beat: 无
+- Composition: 右三分
+- Lighting intention: 晨光
+- Continuity dependencies: 无
+- Priority: Main
+"""
+
+
+def _cli(units_md, story_md, project):
+    import subprocess
+    return subprocess.run([sys.executable, str(Path(__file__).parent / "units_check.py"),
+                           str(units_md), "--project", str(project), "--storyboard", str(story_md)],
+                          capture_output=True, text=True)
+
+
+def t_cli_duration_cases():
+    """已采用的 Safety 时长非法/为零时，CLI 必须失败退出。"""
+    units = ("| 单元 | 内部镜号 | 切点(秒) | 帧数 | 时长(秒) | 身份图 | 场景图 | 音色 | 对白 | chainFrom | 风险顺序 |\n"
+             "|---|---|---|---|---|---|---|---|---|---|---|\n"
+             "| U001 | SC01-S010、SC01-S020 | 3 | 175 | 7.291667 | 无 | 无 | 无 | 无 | null | 1 |\n")
+    safety = ("\n### Shot SC01-S020\n- Duration: {d}\n- Covers: b\n- Shot size: MCU\n"
+              "- Camera position: B\n- Camera movement: Static\n- Blocking: 坐\n"
+              "- Performance beat: 无\n- Composition: 居中\n- Lighting intention: 晨光\n"
+              "- Continuity dependencies: 无\n- Priority: Safety\n")
+    for label, val in (("写错", "nonsense"), ("为零", "0"), ("缺失", "")):
+        body = _OK_SHOT.replace("- Duration: 7.291667", "- Duration: 7.291667") + safety.format(d=val)
+        if label == "缺失":
+            body = _OK_SHOT + safety.format(d="").replace("- Duration: \n", "")
+        tmp = _mk({"08-镜头规划/N001/units-v001.md": units,
+                   "08-镜头规划/N001/storyboard-v001.md": body}, [])
+        r = _cli(tmp / "08-镜头规划/N001/units-v001.md", tmp / "08-镜头规划/N001/storyboard-v001.md", tmp)
+        check(f"Safety 时长{label}时 CLI 失败退出", r.returncode == 1, r.stdout[-200:])
+        check(f"Safety 时长{label}时报出不可用", "时长不可用" in (r.stdout + r.stderr), r.stdout[-200:])
+        check(f"Safety 时长{label}时没有 Traceback", "Traceback" not in (r.stdout + r.stderr))
+        shutil.rmtree(tmp)
+
+    # 合法时长：不应出现「时长不可用」
+    tmp = _mk({"08-镜头规划/N001/units-v001.md": units,
+               "08-镜头规划/N001/storyboard-v001.md": _OK_SHOT + safety.format(d="3")}, [])
+    r = _cli(tmp / "08-镜头规划/N001/units-v001.md", tmp / "08-镜头规划/N001/storyboard-v001.md", tmp)
+    check("合法 Safety 时长不被判不可用", "时长不可用" not in r.stdout, r.stdout[-200:])
+    shutil.rmtree(tmp)
+
+
+def t_register_entry():
+    """真实 register() 入口：分镜非法拒绝、全项目阶段带分集依赖。"""
+    files = {
+        "05-正式剧本/E002/screenplay-v001.md": "# 剧本\n",
+        "05-正式剧本/E002/screenplay-timing-audit-v001.md": "# 时长\n",
+        "05-正式剧本/E002/novel-adaptation-audit-v001.md": "# 对账\n",
+        "05-正式剧本/E002/production-breakdown-v001.md": "# 拆解\n",
+        "07-图像资产/assets-v001.md": "# 资产\n",
+        "08-镜头规划/N001/storyboard-v001.md": _OK_SHOT,
+        "08-镜头规划/N001/storyboard-v002.md": _OK_SHOT.replace("7.291667", "nonsense"),
+    }
+    arts = [(r, "05 正式剧本") for r in files if r.startswith("05-")]
+    arts += [("07-图像资产/assets-v001.md", "07 图像资产"),
+             ("08-镜头规划/N001/storyboard-v001.md", "08 分镜")]
+    tmp = _mk(files, arts)
+
+    calls = []
+    orig = flow._run_guard
+    orig_inputs = flow._inputs
+    flow._run_guard = lambda project, args: (calls.append(list(args)), {"ok": True})[1]
+    try:
+        # 新版非法 → 拒绝，且不调用 guard
+        calls.clear()
+        try:
+            flow.register(tmp, "08", "N001", "08-镜头规划/N001/storyboard-v002.md")
+            refused = False
+        except ValueError as e:
+            refused = "不符合契约" in str(e)
+        check("非法分镜被 register 拒绝", refused, calls[:1])
+        check("非法分镜没有进 guard", not calls, calls[:1])
+
+        # 全项目阶段 → 依赖要带分集四件
+        calls.clear()
+        flow.register(tmp, "07", "N004", "07-图像资产/assets-v001.md", episode="E002")
+        deps = [a for a in (calls[0] if calls else []) if a == "--depends-on"]
+        check("07 登记带分集依赖", len(deps) == 4, calls[0][:12] if calls else "未调用 guard")
+    finally:
+        flow._run_guard = orig
+        flow._inputs = orig_inputs
+    shutil.rmtree(tmp)
+
+
 def main():
     print("= 08/09 回归 =")
     t_task_split()
@@ -421,6 +517,8 @@ def main():
     t_pack_only_main()
     t_project_scope_deps()
     t_unknown_shot_no_crash()
+    t_cli_duration_cases()
+    t_register_entry()
     print(f"\n通过 {len(PASS)} · 失败 {len(FAIL)}")
     for x in FAIL:
         print("  ✗", x)

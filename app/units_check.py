@@ -72,7 +72,9 @@ def parse_shots(md: str) -> dict:
     out = {}
     for m in re.finditer(r"^### Shot (SC\d{2}-S\d{3})\n(.*?)(?=^### Shot |\Z)", md, re.S | re.M):
         body = m.group(2)
-        d = re.search(r"^- Duration: ([\d.]+)s", body, re.M)
+        # 分镜写作「- Duration: 7.291667」，早期脚本要求带 s 后缀，两边读不到一起。
+        # 单位可有可无，数字才是内容。
+        d = re.search(r"^- Duration:\s*([\d.]+)\s*(?:s|秒)?", body, re.M)
         pr = re.search(r"^- Priority: (\w+)", body, re.M)
         out[m.group(1)] = {"duration": float(d.group(1)) if d else None,
                            "priority": pr.group(1) if pr else ""}
@@ -223,6 +225,13 @@ def main() -> int:
         except Exception:
             return None
         return d if d > 0 else None
+
+    # 已采用的镜头必须有一个能算的时长。缺了、写错、写 0 都要报失败，
+    # 不能悄悄按 0 秒计入——那会让非法输入变成「全部通过」。
+    for sid in sorted(used & set(shots)):
+        if _dur(sid) is None:
+            raw = (shots.get(sid) or {}).get("duration")
+            bad.append(f"{sid} 已进 units 但时长不可用：{raw!r}（需正的秒数）")
 
     main_total = sum(v["duration"] for v in shots.values()
                      if v.get("duration") and (v.get("priority") or "").strip().lower() != "safety")
