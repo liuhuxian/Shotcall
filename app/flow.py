@@ -718,13 +718,16 @@ def _inputs(project: Path, step, scene=None, episode=None):
             if by_ver:
                 by_kind[name] = {"all": by_ver, "confirmed": ok_ver}
 
-        if len(by_kind) >= 2:
-            # 一整套必须齐全且都已确认，否则整包不进输入、直接报缺口。
-            # 以前缺件也照样拼，等于让 09 拿着不完整的一套去编译。
+        # 是不是「多文件包」要看声明了几件，而不是找到几件。
+        # 只登记了 acting 时 by_kind 只有 1 项，以前会掉进单文件分支，
+        # 把 acting 当成完整依赖取用，缺四件也不报缺口。
+        is_pack = len(wants) >= 2
+        if is_pack:
             missing = [n for n, _p, _l in wants
-                       if n not in by_kind or not by_kind[n]["confirmed"]]
-            common_ok = set.intersection(*[set(v["confirmed"]) for v in by_kind.values()]) \
-                if all(v["confirmed"] for v in by_kind.values()) else set()
+                       if n not in by_kind or not by_kind.get(n, {}).get("confirmed")]
+            got = [v for v in by_kind.values()]
+            common_ok = set.intersection(*[set(v["confirmed"]) for v in got]) \
+                if got and all(v["confirmed"] for v in got) else set()
             if missing or not common_ok:
                 detail = []
                 if missing:
@@ -1163,18 +1166,23 @@ def _extra_deps(step, rel: str, project: Path, scene: str) -> list:
     return []
 
 
-def validate_storyboard_fields(project: Path, scene: str) -> list:
+def validate_storyboard_fields(project: Path, scene: str, path: Path = None) -> list:
     """分镜字段契约：缺字段/重复字段/时长解析不了，都算不合格。
 
-    这些字段是工作台真正读取的，读空不会报错、只会让下游悄悄降级，
-    所以必须在登记这一步挡住。
+    校验对象是「要登记的这一份」，不是当前确认版；
+    否则新版缺字段会被旧版掩盖，旧版有问题又会拦住修正版。
+
+    解析不到任何镜头也算不合格：空文件、标题格式错都会让下游读到零镜。
     """
     try:
         import scenes as _sc
     except Exception:
         return []
+    shots = _sc.shot_details(project, scene, Path(path) if path else None)
+    if not shots:
+        return ["没有解析到任何镜头（检查 ### Shot SCxx-Sxxx 标题）"]
     bad = []
-    for sh in _sc.shot_details(project, scene):
+    for sh in shots:
         for e in sh.get("fieldErrors") or []:
             bad.append(f"{sh['id']} {e}")
     return bad
@@ -1220,8 +1228,12 @@ def register(project: Path, step_key: str, scene: str = "N001", path: str = None
         scope = ep or scene_episode(project, scene) or "E001"
     else:
         scope = step["scope"]
-    deps = _inputs(project, step, scene if step["scope"] == "{scene}" else None,
-                   episode=scope if step["scope"] == "{episode}" else None)
+    # 一律把「已算好的场景与集号」传下去，由每个依赖自己的 scope 决定怎么过滤。
+    # 以前只在当前步骤是 {scene}/{episode} 时才传，导致 07（全项目）
+    # 拿不到 E002 的 05 四件，登记时一条 --depends-on 都没有。
+    reg_scene = scene if scene else (scope if re.fullmatch(r"N\d{3}", str(scope or "")) else None)
+    deps = _inputs(project, step, reg_scene,
+                   episode=ep or (scope if re.fullmatch(r"E\d{3}", str(scope or "")) else None))
     deps += _extra_deps(step, rel, project, scene)
     deps = list(dict.fromkeys(deps))
     kind = _kind_for(step, rel)
@@ -1249,7 +1261,7 @@ def register(project: Path, step_key: str, scene: str = "N001", path: str = None
         if problems:
             raise ValueError("提示词文件校验未通过：" + "；".join(problems[:6]))
     if kind == "08 分镜":
-        bad = validate_storyboard_fields(project, scene)
+        bad = validate_storyboard_fields(project, scene, project / rel)
         if bad:
             raise ValueError("分镜字段不符合契约：" + "；".join(bad[:8])
                              + f"（共 {len(bad)} 处）")

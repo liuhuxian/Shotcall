@@ -326,6 +326,84 @@ def t_field_gate():
     shutil.rmtree(tmp)
 
 
+
+
+def t_field_gate_per_file():
+    """登记校验必须看「要登记的那一份」，而不是当前确认版。"""
+    files = {
+        "08-镜头规划/N001/units-v001.md":
+            "| 单元 | 内部镜号 | 切点(秒) | 帧数 | 时长(秒) | 身份图 | 场景图 | 音色 | 对白 | chainFrom | 风险顺序 |\n"
+            "|---|---|---|---|---|---|---|---|---|---|---|\n"
+            "| U001 | SC01-S010 | 无 | 175 | 7.291667 | C01-A | 无 | 无 | 无 | null | 1 |\n",
+        "08-镜头规划/N001/storyboard-v001.md": "### Shot SC01-S010\n- Duration: 7.291667\n",
+        "08-镜头规划/N001/storyboard-v002.md": "### Shot SC01-S010\n- Duration: nonsense\n",
+        "08-镜头规划/N001/storyboard-v003.md": "没有镜头标题\n",
+    }
+    tmp = _mk(files, [])
+    d = tmp / "08-镜头规划/N001"
+    v1 = flow.validate_storyboard_fields(tmp, "N001", d / "storyboard-v001.md")
+    v2 = flow.validate_storyboard_fields(tmp, "N001", d / "storyboard-v002.md")
+    v3 = flow.validate_storyboard_fields(tmp, "N001", d / "storyboard-v003.md")
+    check("旧版合格不掩盖新版缺字段", any("缺字段" in x for x in v2), v2[:3])
+    check("新版 Duration 非法被抓到", any("Duration 无法解析" in x for x in v2), v2[:3])
+    check("没有镜头的文件也算不合格", any("没有解析到任何镜头" in x for x in v3), v3)
+    check("合格文件仍判合格？至少错误项不同", len(v1) != len(v2), (len(v1), len(v2)))
+    shutil.rmtree(tmp)
+
+
+def t_pack_only_main():
+    """只登记 acting 也要报缺件，不能当完整依赖用。"""
+    files = {"07-图像资产/assets-v001.md": "# a\n",
+             "08-镜头规划/N001/acting-v001.md": "# acting\n"}
+    tmp = _mk(files, [("07-图像资产/assets-v001.md", "07 图像资产"),
+                      ("08-镜头规划/N001/acting-v001.md", "08 表演主稿")])
+    flow.MISSING_INPUTS.clear()
+    ins = flow._inputs(tmp, flow.BY_KEY["09"], "N001")
+    check("只登记主文件时 08 不进输入", not any("08-镜头规划" in x for x in ins), ins)
+    check("只登记主文件时报缺口", bool(flow.MISSING_INPUTS), flow.MISSING_INPUTS)
+    d = flow.steps_payload(tmp, "N001")
+    blocked09 = next((s["blocked"] for s in d["steps"] if s["key"] == "09"), [])
+    check("只登记主文件时 09 被挡", bool(blocked09), blocked09)
+    shutil.rmtree(tmp)
+
+
+def t_project_scope_deps():
+    """全项目阶段登记时，仍要带上分集依赖。"""
+    files = {}
+    for n in ("screenplay", "screenplay-timing-audit", "novel-adaptation-audit", "production-breakdown"):
+        files[f"05-正式剧本/E002/{n}-v001.md"] = f"# {n}\n"
+    files["07-图像资产/assets-v001.md"] = "# a\n"
+    arts = [(rel, "05 正式剧本") for rel in files if rel.startswith("05-")]
+    tmp = _mk(files, arts)
+    deps = flow._inputs(tmp, flow.BY_KEY["07"], "N004", episode="E002")
+    check("全项目阶段能取到分集依赖", sum(1 for x in deps if "/E002/" in x) == 4, deps)
+    shutil.rmtree(tmp)
+
+
+def t_unknown_shot_no_crash():
+    """units 引用未知镜号时，校验器要报错而不是崩。"""
+    import subprocess
+    tmp = _mk({
+        "08-镜头规划/N001/units-v001.md":
+            "| 单元 | 内部镜号 | 切点(秒) | 帧数 | 时长(秒) | 身份图 | 场景图 | 音色 | 对白 | chainFrom | 风险顺序 |\n"
+            "|---|---|---|---|---|---|---|---|---|---|---|\n"
+            "| U001 | SC01-S999 | 无 | 175 | 7.291667 | C01-A | 无 | 无 | 无 | null | 1 |\n",
+        "08-镜头规划/N001/storyboard-v001.md":
+            "### Shot SC01-S010\n- Duration: 7.291667\n- Covers: x\n- Shot size: MWS\n"
+            "- Camera position: A\n- Camera movement: Static\n- Blocking: 站\n"
+            "- Performance beat: 无\n- Composition: 右三分\n- Lighting intention: 晨光\n"
+            "- Continuity dependencies: 无\n- Priority: Main\n",
+    }, [])
+    r = subprocess.run([sys.executable, str(Path(__file__).parent / "units_check.py"),
+                        str(tmp / "08-镜头规划/N001/units-v001.md"), "--project", str(tmp),
+                        "--storyboard", str(tmp / "08-镜头规划/N001/storyboard-v001.md")],
+                       capture_output=True, text=True)
+    out = r.stdout + r.stderr
+    check("未知镜号不抛 KeyError", "KeyError" not in out and "Traceback" not in out, out[-200:])
+    check("未知镜号被结构化报出", "不在分镜里" in out or "镜号" in out, out[-200:])
+    shutil.rmtree(tmp)
+
+
 def main():
     print("= 08/09 回归 =")
     t_task_split()
@@ -339,6 +417,10 @@ def main():
     t_backfill_identity()
     t_replaced_wording()
     t_field_gate()
+    t_field_gate_per_file()
+    t_pack_only_main()
+    t_project_scope_deps()
+    t_unknown_shot_no_crash()
     print(f"\n通过 {len(PASS)} · 失败 {len(FAIL)}")
     for x in FAIL:
         print("  ✗", x)

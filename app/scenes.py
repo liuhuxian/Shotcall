@@ -257,8 +257,14 @@ def _storyboard_records(project: Path, scene: str, f: Path) -> list:
     return out
 
 
-def shot_details(project: Path, scene: str) -> list:
-    """08 镜头规划里的逐镜明细（新格式 storyboard，兼容旧 shot-plan）。"""
+def shot_details(project: Path, scene: str, path: Path = None) -> list:
+    """08 镜头规划里的逐镜明细（新格式 storyboard，兼容旧 shot-plan）。
+
+    path 传入时只解析这一份：登记校验必须看「正要登记的文件」，
+    而不是当前确认版，否则新版的字段错误会被旧版掩盖。
+    """
+    if path is not None:
+        return _storyboard_records(project, scene, Path(path))
     d = project / PLAN_DIR / scene
     if not d.is_dir():
         return []

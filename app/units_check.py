@@ -212,11 +212,25 @@ def main() -> int:
     used = set(seen)
     spare = {sid for sid, v in shots.items()
              if (v.get("priority") or "").strip().lower() == "safety" and sid not in used}
+
+    def _dur(sid):
+        """能算成数的时长；未知镜号或非数字返回 None，不在这里抛异常。"""
+        v = shots.get(sid)
+        if not v:
+            return None
+        try:
+            d = float(v.get("duration") or 0)
+        except Exception:
+            return None
+        return d if d > 0 else None
+
     main_total = sum(v["duration"] for v in shots.values()
                      if v.get("duration") and (v.get("priority") or "").strip().lower() != "safety")
-    main_total += sum(shots[sid]["duration"] for sid in used
-                      if (shots[sid].get("priority") or "").strip().lower() == "safety")
-    safety_total = sum(shots[sid]["duration"] for sid in spare)
+    # 只对「分镜里确实存在、且时长可算」的 Safety 求和：未知镜号继续由 chk() 汇报，
+    # 这里再抛 KeyError 会把已经收集到的失败项全部吞掉。
+    main_total += sum(_dur(sid) or 0 for sid in used
+                      if (shots.get(sid) or {}).get("priority", "").strip().lower() == "safety")
+    safety_total = sum(_dur(sid) or 0 for sid in spare)
     chk("单元总帧数与分镜主线时长相差 ≤2 秒",
         abs(total_frames / FPS - main_total) <= 2.0,
         f"{total_frames/FPS:.2f}s vs 主线 {main_total:.2f}s"
