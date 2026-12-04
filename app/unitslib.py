@@ -116,20 +116,31 @@ def prompt_units(txt: str) -> list:
 PENDING = "待补"
 
 
-def resolved_pending(project: Path, label: str) -> dict:
+def resolved_pending(project: Path, label: str, scene: str = "") -> dict:
     """把 units 里的「待补（AN01 …）」按素材需求解析成已绑定的资产。
 
     作者的规则是「绑定即认可」：图一绑，这条需求就算落地，
     不需要回写 units 的文字。所以解析放在生成数据块这一步。
+
+    AN 编号只在「同一场」里唯一：N001 的 AN01 是二楼平台，
+    N002 的 AN01 可能是厨房。所以必须按场次 + 名称一起匹配。
     """
     m = re.search(r"(AN\d+)", label or "")
     if not m:
         return {}
+    inner = re.search(r"[（(]([^）)]+)[）)]", label or "")
+    raw = inner.group(1) if inner else (label or "")
+    want_title = re.sub(r"^\s*AN\d+\s*", "", raw).strip()
     try:
         import assetneeds
         for sc in assetneeds.merged(project):
+            if scene and sc.get("scene") != scene:
+                continue
             for n in sc.get("needs") or []:
                 if n.get("id") != m.group(1):
+                    continue
+                # 同场同号还不够：名称也要对得上，防止同场改版后串号
+                if want_title and n.get("title") and want_title != n.get("title"):
                     continue
                 for s in n.get("slots") or []:
                     if not s.get("bound"):
@@ -242,6 +253,8 @@ def build_block(project: Path, md_path: Path, storyboard_hint: str = None) -> di
     import assetsdb
 
     md = md_path.read_text(encoding="utf-8")
+    m_scene = re.search(r"(N\d{3})", md_path.parent.name + "/" + md_path.name)
+    scene = m_scene.group(1) if m_scene else ""
     _, rows = parse_table(md)
     bindings = assetsdb.parse_bindings(project)
     voices = load_voices(project)
@@ -291,7 +304,7 @@ def build_block(project: Path, md_path: Path, storyboard_hint: str = None) -> di
                 if not seg or seg in ("无", "—", "-"):
                     continue
                 if is_pending(seg):
-                    got = resolved_pending(project, seg)
+                    got = resolved_pending(project, seg, scene)
                     if got and got.get("type") != "voice":
                         img = resolve_image(project, got["assetId"], bindings)
                         if img and img not in images:
@@ -316,7 +329,7 @@ def build_block(project: Path, md_path: Path, storyboard_hint: str = None) -> di
             if not seg or seg in ("无", "—", "-"):
                 continue
             if is_pending(seg):
-                got = resolved_pending(project, seg)
+                got = resolved_pending(project, seg, scene)
                 if got and got.get("type") == "voice":
                     aud = resolve_voice(project, got["assetId"], voices, names)
                     if aud:

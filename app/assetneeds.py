@@ -310,7 +310,9 @@ def merged(project: Path) -> list:
             n2["status"] = derive_status(rec)
             items.append(n2)
         # 新版不再提出、但旧记录仍开着的：标失效
-        stale_keys = [k for k in saved if k not in {n["fingerprint"] for n in sc["needs"]}]
+        # 跳过内部键（__version__ 之类），否则会把它当成一条幽灵记录
+        stale_keys = [k for k in saved
+                      if not k.startswith("__") and k not in {n["fingerprint"] for n in sc["needs"]}]
         ghost = []
         for k in stale_keys:
             g = {"fp": k, **saved[k], "ghost": True}

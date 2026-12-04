@@ -205,17 +205,42 @@ def _unit_map(project: Path, scene: str) -> dict:
     return out
 
 
+# 工作台真正消费的字段：缺一个就等于静默读空，所以按契约必须是硬性要求
+SHOT_REQUIRED = (
+    "duration", "covers", "shot size", "camera position", "camera movement",
+    "blocking", "performance beat", "composition", "lighting intention",
+    "continuity dependencies", "priority",
+)
+
+
 def _storyboard_records(project: Path, scene: str, f: Path) -> list:
     txt = f.read_text(encoding="utf-8")
     umap = _unit_map(project, scene)
     out = []
     for m in re.finditer(r"^### Shot (SC\d{2}-S\d{3})\n(.*?)(?=^### Shot |\Z)", txt, re.S | re.M):
         sid, body = m.group(1), m.group(2)
-        fields = {k.strip().lower(): v.strip() for k, v in re.findall(r"^- ([A-Za-z][A-Za-z /]*?): (.+)$", body, re.M)}
+        pairs = [(k.strip().lower(), v.strip())
+                 for k, v in re.findall(r"^- ([A-Za-z][A-Za-z /]*?): (.+)$", body, re.M)]
+        fields = {}
+        dup = []
+        for k, v in pairs:
+            if k in fields:
+                dup.append(k)
+            fields[k] = v
+        errors = []
+        for k in SHOT_REQUIRED:
+            if k not in fields or not fields[k]:
+                errors.append(f"缺字段 {k}")
+        for k in sorted(set(dup)):
+            errors.append(f"字段重复 {k}")
         try:
             dur = float(re.search(r"[\d.]+", fields.get("duration", "")).group())
+            if dur <= 0:
+                errors.append("Duration 不是正数")
         except Exception:
             dur = 0.0
+            if "duration" in fields and fields["duration"]:
+                errors.append(f"Duration 无法解析：{fields['duration'][:20]}")
         title = fields.get("covers") or fields.get("narrative purpose") or sid
         out.append({
             "id": sid, "title": title[:40], "source": str(f.relative_to(project)),
@@ -227,6 +252,7 @@ def _storyboard_records(project: Path, scene: str, f: Path) -> list:
             "firstFrame": "", "lastFrame": "",
             "assets": fields.get("continuity dependencies", ""),
             "priority": fields.get("priority", ""), "body": body.strip(),
+            "fieldErrors": errors,
         })
     return out
 

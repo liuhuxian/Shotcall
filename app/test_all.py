@@ -193,7 +193,8 @@ def main():
                  "test_artifact_confirm.py", "test_assets_ignore.py",
                  "test_picks.py", "test_agent.py", "test_m1_acceptance.py",
                  "test_gate_v2.py", "test_scenes_v2.py",
-                 "test_firstframe_v2.py", "test_director_api.py"):
+                 "test_firstframe_v2.py", "test_director_api.py",
+                 "test_regress_0809.py"):
         f = Path(__file__).parent / name
         if not f.exists():
             skip(name, "文件未提供")

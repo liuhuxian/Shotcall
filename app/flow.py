@@ -54,6 +54,7 @@ def _prompt_08():
 
 项目：{{PROJECT}}
 场次：{{SCOPE}}
+任务类型：{{TASK}}
 输入：{{INPUTS}}
 
 读取项目内 .agents/skills-upstream/ 下的 ai-acting-system、
@@ -673,6 +674,9 @@ def pack_mixed(project: Path, scene: str) -> list:
     return [f"08 包版本不齐：{'；'.join(detail)}"]
 
 
+MISSING_INPUTS = []
+
+
 def _inputs(project: Path, step, scene=None, episode=None):
     out = []
     for key in step.get("deps") or []:
@@ -682,41 +686,59 @@ def _inputs(project: Path, step, scene=None, episode=None):
         dep_ep = None
         if dep["scope"] == "{episode}":
             dep_ep = episode or (scene_episode(project, scene) if scene else None)
-        a = _latest(project, dep, scene if dep["scope"] == "{scene}" else None, episode=dep_ep)
-        if a and a["path"] not in out:
-            out.append(a["path"])
-        # 08 的附带产出：必须取「四个文件都在的同一版」。
-        # 各取最新会把 units-v004 和 storyboard-v003 拼在一起，
+        dep_scene = scene if dep["scope"] == "{scene}" else None
+        a = _latest(project, dep, dep_scene, episode=dep_ep)
+
+        # 08 是「五件同版」的包：主产出（acting）和四个附带文件必须同版本、
+        # 且整套都已确认。各取最新会把 units-v004 和 storyboard-v003 拼在一起，
         # 09 是照抄 units 的受约束编译，混版会产出对不上的提示词。
-        picks = {}
+        wants = [("main", dep.get("pattern"), "主产出")]
         for x in (dep.get("extra") or []):
-            by_ver = {}
+            wants.append((x.get("kind") or x.get("label") or x.get("pattern"),
+                          x.get("pattern"), x.get("label") or ""))
+        by_kind = {}
+        for name, pat, _label in wants:
+            if not pat:
+                continue
+            by_ver, ok_ver = {}, {}
             for it in _all(project):
                 pth = it.get("path") or ""
-                m = re.search(x["pattern"], pth)
+                m = re.search(pat, pth)
                 if not m:
                     continue
-                if dep["scope"] == "{scene}" and m.group(1) != scene:
+                if dep_scene and len(m.groups()) >= 1 and m.group(1) != dep_scene:
                     continue
                 ver = _ver(pth)
-                prev = by_ver.get(ver)
-                if prev is None or (1 if _is_confirmed(it) else 0) > prev[0]:
-                    by_ver[ver] = ((1 if _is_confirmed(it) else 0), pth)
+                by_ver[ver] = pth
+                if _is_confirmed(it):
+                    ok_ver[ver] = pth
             if by_ver:
-                picks[x.get("kind") or x.get("label") or str(len(picks))] = by_ver
-        if picks:
-            common = set.intersection(*[set(v) for v in picks.values()]) if len(picks) > 1 else set(list(picks.values())[0])
-            if common:
-                ver = max(common)
-                for kind in picks:
-                    pth = picks[kind][ver][1]
+                by_kind[name] = {"all": by_ver, "confirmed": ok_ver}
+
+        if len(by_kind) >= 2:
+            # 只在「全部文件都已确认」的版本里取同一版；一版都不齐就报缺口，不自动拼
+            common_ok = set.intersection(*[set(v["confirmed"]) for v in by_kind.values()])
+            if common_ok:
+                ver = max(common_ok)
+                for name in by_kind:
+                    pth = by_kind[name]["confirmed"][ver]
                     if pth not in out:
                         out.append(pth)
             else:
-                for kind, by_ver in picks.items():
-                    best = max(by_ver.items(), key=lambda kv: (kv[0], kv[1][0]))
-                    if best[1][1] not in out:
-                        out.append(best[1][1])
+                common_all = set.intersection(*[set(v["all"]) for v in by_kind.values()])
+                ver = max(common_all) if common_all else None
+                for name, v in by_kind.items():
+                    pth = v["confirmed"].get(ver) or v["all"].get(ver)
+                    if pth and pth not in out:
+                        out.append(pth)
+                try:
+                    MISSING_INPUTS.append(
+                        f"{dep.get('key', '')} 包没有一版五件都确认"
+                        + (f"（最新同版 v{ver:03d} 未全部确认）" if ver else "（各文件版本不齐）"))
+                except Exception:
+                    pass
+        elif a and a["path"] not in out:
+            out.append(a["path"])
     # 额外输入：同场某类文件的最新一版
     for spec in step.get("extra_inputs") or []:
         pat = spec["pattern"]
@@ -738,7 +760,34 @@ def _inputs(project: Path, step, scene=None, episode=None):
     return out
 
 
-def _render(step, project, scene, episode=None):
+TASK_TYPES = {"first": "首次规划", "replan": "重新规划"}
+
+
+def _asset_status_block(project: Path, scene: str) -> str:
+    """本轮素材现状：只报事实，不下发替换清单，避免被当成旧规划继续沿用。"""
+    try:
+        import assetneeds as _an
+        rows = []
+        for sc in _an.merged(project):
+            if sc.get("scene") != scene:
+                continue
+            for n in sc.get("needs") or []:
+                slots = [s for s in (n.get("slots") or []) if s.get("bound")]
+                if slots:
+                    ids = "、".join(str(s.get("assetId")) for s in slots)
+                    rows.append(f"- {n.get('id')} {n.get('title')} → 已绑定 {ids}")
+                elif n.get("status") in ("待替代", "已裁决"):
+                    rows.append(f"- {n.get('id')} {n.get('title')} → 不补（{n.get('reason') or '作者决定'}）")
+                else:
+                    rows.append(f"- {n.get('id')} {n.get('title')} → 仍缺")
+        if not rows:
+            return ""
+        return "\n\n---\n\n本轮素材现状（仅事实，不代表沿用旧拍法）：\n" + "\n".join(rows)
+    except Exception:
+        return ""
+
+
+def _render(step, project, scene, episode=None, task: str = "first"):
     if step["scope"] == "{scene}":
         scope = scene
     elif step["scope"] == "{episode}":
@@ -754,18 +803,16 @@ def _render(step, project, scene, episode=None):
     prompt = prompt.replace("{{SCOPE}}", scope)
     prompt = prompt.replace("{{INPUTS}}", "\n".join(f"- {x}" for x in inputs) or "- （无）")
     prompt = prompt.replace("{{OUTPUT}}", out)
+    task = task if task in TASK_TYPES else "first"
+    prompt = prompt.replace("{{TASK}}", TASK_TYPES[task])
     if step.get("key") == "08":
-        # 补图决策直接附在 08 卡片里：重跑时按清单把「待补」换成已核对好的资产，
-        # 否则 Agent 只看到旧的 units（还写着待补），会原样再抄一遍。
-        try:
-            import assetneeds as _an
-            decision = _an.decisions_for_08(project, scene).strip()
-            if decision:
-                prompt += "\n\n---\n\n" + decision + "\n"
-        except Exception:
-            pass
+        # 按任务类型分流：只有创作类任务才附素材现状。
+        # 回填不走这张卡（另有 backfill_units 机械处理），
+        # 以前不分流，任何一次 08 都会把「替换清单」追加到末尾，
+        # 连带把历史镜号、U 编号塞进一个声明只读当前剧本的新对话里。
+        prompt += _asset_status_block(project, scene)
     return {"prompt": prompt, "latest": latest, "nextVersion": f"v{nv:03d}",
-            "nextPath": out, "inputs": inputs}
+            "nextPath": out, "inputs": inputs, "task": task}
 
 
 def artifact_step(project: Path, path: str):
@@ -839,12 +886,12 @@ def _dep_gate(project: Path, step, scene: str, episode: str = None):
     return blocked, warns
 
 
-def steps_payload(project: Path, scene: str = "N001", episode: str = None):
+def steps_payload(project: Path, scene: str = "N001", episode: str = None, task: str = "first"):
     episode = episode or (scene_episode(project, scene) if scene else None)
     out = []
     for step_obj in STEPS:
         s = step_obj
-        r = _render(s, project, scene, episode)
+        r = _render(s, project, scene, episode, task=task)
         a = r["latest"]
         blocked_now, warns_now = _dep_gate(project, s, scene, episode)
         out.append({
@@ -1617,7 +1664,11 @@ BACKFILL_KINDS = [("08 表演主稿", "acting"), ("08 分镜", "storyboard"),
 
 
 def _ready_backfill(project: Path, scene: str) -> dict:
-    """已核对、已绑定、图也存在的补图槽：{需求编号: 资产ID}。"""
+    """已绑定、图也存在的补图槽：{需求编号: 资产ID}。
+
+    作者定的规则是「绑定即认可」，已经没有核对这一步；
+    这里再看 checked 会让回填永远找不到可用槽。
+    """
     import assetsdb
     import assetneeds as _an
     bindings = assetsdb.parse_bindings(project)
@@ -1628,7 +1679,7 @@ def _ready_backfill(project: Path, scene: str) -> dict:
         for n in sc.get("needs") or []:
             for slot in n.get("slots") or []:
                 aid = str(slot.get("assetId") or "").strip()
-                if not (slot.get("checked") and slot.get("bound") and aid):
+                if not (slot.get("bound") and aid):
                     continue
                 if not (bindings.get(aid) or {}).get("image"):
                     continue
@@ -1676,16 +1727,20 @@ def backfill_units(project: Path, scene: str = "N001") -> dict:
     if not ready and not dropped:
         raise ValueError("没有已核对且已绑定的补图：先在补图需求里勾完核对项并绑定图片")
 
+    def sub_refs(text: str) -> tuple:
+        """把「待补（ANxx …）」换成资产 ID，返回 (新文本, 命中列表)。"""
+        hits, out_txt = [], text
+        for need, aid in ready.items():
+            pat = re.compile(r"待补[（(]" + re.escape(need) + r"[^）)\n]*[）)]")
+            if not pat.search(out_txt):
+                continue
+            out_txt = pat.sub(aid, out_txt)
+            hits.append({"need": need, "asset": aid})
+        return out_txt, hits
+
     units_rel = cur["08 生成单元"]["path"]
     original = (project / units_rel).read_text(encoding="utf-8")
-    txt = original
-    replaced = []
-    for need, aid in ready.items():
-        pat = re.compile(r"待补[（(]" + re.escape(need) + r"[^）)\n]*[）)]")
-        if not pat.search(txt):
-            continue
-        txt = pat.sub(aid, txt)
-        replaced.append({"need": need, "asset": aid})
+    txt, replaced = sub_refs(original)
     dropped_applied = []
     for need in dropped:
         pat = re.compile(r"[；;]?\s*待补[（(]" + re.escape(need) + r"[^）)\n]*[）)]")
@@ -1718,7 +1773,19 @@ def backfill_units(project: Path, scene: str = "N001") -> dict:
         content = (project / old_rel).read_text(encoding="utf-8")
         if kind == "08 生成单元":
             content = txt
+        elif kind in ("08 分镜", "08 连续性台账", "08 表演主稿"):
+            # 只换素材引用：否则会出现「units 已写 L10-A，分镜和台账还写待补」
+            content, _ = sub_refs(content)
+            if kind == "08 连续性台账":
+                content = re.sub(r'"version"\s*:\s*"v?\d{3}"',
+                                 f'"version": "v{newv:03d}"', content, count=1)
         elif kind == "08 素材需求":
+            content, _ = sub_refs(content)
+            # 缺口状态要跟着改，否则正文写「缺图」、units 已经用上了
+            for r in replaced:
+                content = re.sub(r"(\|\s*" + re.escape(r["need"]) +
+                                 r"\s*\|[^|]*\|)[^|]*(\|)", r"\1已回填 " + r["asset"] + r"\2",
+                                 content, count=1)
             tail = ["", f"## 回填记录（v{newv:03d}）", ""]
             tail += [f"- {r['need']} → {r['asset']}" for r in replaced]
             tail += [f"- {need} → 不补（已裁决），删掉对应待补" for need in dropped_applied]

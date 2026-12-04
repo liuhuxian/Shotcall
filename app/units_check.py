@@ -48,6 +48,15 @@ def split_ids(text: str) -> list:
             if x.strip() and x.strip() not in ("—", "-", "无")]
 
 
+def _resolvable(project, scene: str, label: str) -> bool:
+    """这条「待补」是不是已经有绑定资产可用（绑定即认可）。"""
+    try:
+        import unitslib as _U
+        return bool(_U.resolved_pending(project, label, scene))
+    except Exception:
+        return False
+
+
 def parse_units(md: str):
     """交给 unitslib 解析：只认第一张单元表，兼容「无（…）」切点与混合待补。"""
     try:
@@ -80,6 +89,8 @@ def main() -> int:
     project = Path(args.project).resolve()
     units_md = Path(args.units_md).resolve()
     story_md = Path(args.storyboard).resolve()
+    _m = re.search(r"(N\d{3})", units_md.parent.name + "/" + units_md.name)
+    scene = _m.group(1) if _m else ""
 
     import assetsdb
     import unitslib
@@ -149,7 +160,10 @@ def main() -> int:
                 if not seg or seg in ("无", "—", "-"):
                     continue
                 if "待补" in seg:
-                    warn.append(f"{uid} {col} 待补：{seg}")
+                    if _resolvable(project, scene, seg):
+                        ok.append(f"{uid} {col} 待补已解析：{seg}")
+                    else:
+                        warn.append(f"{uid} {col} 待补：{seg}")
                     continue
                 for aid in split_ids(seg):
                     rec = unitslib.binding_for(bindings, aid)
@@ -168,7 +182,10 @@ def main() -> int:
             if not seg or seg in ("无", "—", "-"):
                 continue
             if "待补" in seg:
-                warn.append(f"{uid} 音色 待补：{seg}")
+                if _resolvable(project, scene, seg):
+                    ok.append(f"{uid} 音色 待补已解析：{seg}")
+                else:
+                    warn.append(f"{uid} 音色 待补：{seg}")
                 continue
             aid = seg.split("--")[-1].strip()
             nm = (names.get(aid) or "").split("·")[0]
@@ -188,11 +205,16 @@ def main() -> int:
     chk("Safety 镜头可留作备用", True, f"未覆盖：{sorted(optional - set(seen)) or '无'}")
     chk("没有重复归属", len(seen) == len(set(seen)))
 
-    # 总量
-    board_total = sum(v["duration"] for v in shots.values() if v.get("duration"))
-    chk("单元总帧数与分镜净时长相差 ≤2 秒",
-        abs(total_frames / FPS - board_total) <= 2.0,
-        f"{total_frames/FPS:.2f}s vs {board_total:.2f}s")
+    # 总量：只比「正式主线」的时长。
+    # Safety 是备用覆盖、不进 units，把它算进分镜净时长必然对不上。
+    main_total = sum(v["duration"] for v in shots.values()
+                     if v.get("duration") and (v.get("priority") or "").strip().lower() != "safety")
+    safety_total = sum(v["duration"] for v in shots.values()
+                       if v.get("duration") and (v.get("priority") or "").strip().lower() == "safety")
+    chk("单元总帧数与分镜主线时长相差 ≤2 秒",
+        abs(total_frames / FPS - main_total) <= 2.0,
+        f"{total_frames/FPS:.2f}s vs 主线 {main_total:.2f}s"
+        + (f"（另列 Safety {safety_total:.2f}s，不计入）" if safety_total else ""))
 
     print(f"通过 {len(ok)} · 失败 {len(bad)} · 提醒 {len(warn)}")
     for x in bad:
