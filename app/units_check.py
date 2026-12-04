@@ -207,14 +207,20 @@ def main() -> int:
 
     # 总量：只比「正式主线」的时长。
     # Safety 是备用覆盖、不进 units，把它算进分镜净时长必然对不上。
+    # 只有「没被 units 采用」的 Safety 才是备用覆盖，不计入；
+    # 明确编进 units 的 Safety 是正式内容，必须算进总时长。
+    used = set(seen)
+    spare = {sid for sid, v in shots.items()
+             if (v.get("priority") or "").strip().lower() == "safety" and sid not in used}
     main_total = sum(v["duration"] for v in shots.values()
                      if v.get("duration") and (v.get("priority") or "").strip().lower() != "safety")
-    safety_total = sum(v["duration"] for v in shots.values()
-                       if v.get("duration") and (v.get("priority") or "").strip().lower() == "safety")
+    main_total += sum(shots[sid]["duration"] for sid in used
+                      if (shots[sid].get("priority") or "").strip().lower() == "safety")
+    safety_total = sum(shots[sid]["duration"] for sid in spare)
     chk("单元总帧数与分镜主线时长相差 ≤2 秒",
         abs(total_frames / FPS - main_total) <= 2.0,
         f"{total_frames/FPS:.2f}s vs 主线 {main_total:.2f}s"
-        + (f"（另列 Safety {safety_total:.2f}s，不计入）" if safety_total else ""))
+        + (f"（另列备用 Safety {safety_total:.2f}s，不计入）" if safety_total else ""))
 
     print(f"通过 {len(ok)} · 失败 {len(bad)} · 提醒 {len(warn)}")
     for x in bad:

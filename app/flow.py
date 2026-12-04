@@ -706,7 +706,10 @@ def _inputs(project: Path, step, scene=None, episode=None):
                 m = re.search(pat, pth)
                 if not m:
                     continue
-                if dep_scene and len(m.groups()) >= 1 and m.group(1) != dep_scene:
+                # 集号与场次都要卡住：只过滤场次会让 E001 拿到 E002 的剧本
+                if dep["scope"] == "{scene}" and (not dep_scene or m.group(1) != dep_scene):
+                    continue
+                if dep["scope"] == "{episode}" and (not dep_ep or m.group(1) != dep_ep):
                     continue
                 ver = _ver(pth)
                 by_ver[ver] = pth
@@ -716,28 +719,28 @@ def _inputs(project: Path, step, scene=None, episode=None):
                 by_kind[name] = {"all": by_ver, "confirmed": ok_ver}
 
         if len(by_kind) >= 2:
-            # 只在「全部文件都已确认」的版本里取同一版；一版都不齐就报缺口，不自动拼
-            common_ok = set.intersection(*[set(v["confirmed"]) for v in by_kind.values()])
-            if common_ok:
+            # 一整套必须齐全且都已确认，否则整包不进输入、直接报缺口。
+            # 以前缺件也照样拼，等于让 09 拿着不完整的一套去编译。
+            missing = [n for n, _p, _l in wants
+                       if n not in by_kind or not by_kind[n]["confirmed"]]
+            common_ok = set.intersection(*[set(v["confirmed"]) for v in by_kind.values()]) \
+                if all(v["confirmed"] for v in by_kind.values()) else set()
+            if missing or not common_ok:
+                detail = []
+                if missing:
+                    detail.append("缺/未确认：" + "、".join(str(x).split(" ")[-1] for x in missing))
+                if not common_ok:
+                    detail.append("没有一版是全部已确认的同一版")
+                MISSING_INPUTS.append(f"{dep.get('key', '')} 包不完整（{ '；'.join(detail) }），"
+                                      f"已停止取用该包")
+            else:
                 ver = max(common_ok)
                 for name in by_kind:
                     pth = by_kind[name]["confirmed"][ver]
                     if pth not in out:
                         out.append(pth)
-            else:
-                common_all = set.intersection(*[set(v["all"]) for v in by_kind.values()])
-                ver = max(common_all) if common_all else None
-                for name, v in by_kind.items():
-                    pth = v["confirmed"].get(ver) or v["all"].get(ver)
-                    if pth and pth not in out:
-                        out.append(pth)
-                try:
-                    MISSING_INPUTS.append(
-                        f"{dep.get('key', '')} 包没有一版五件都确认"
-                        + (f"（最新同版 v{ver:03d} 未全部确认）" if ver else "（各文件版本不齐）"))
-                except Exception:
-                    pass
         elif a and a["path"] not in out:
+            # 单文件依赖（如 07 资产总表）：直接取最新已登记版
             out.append(a["path"])
     # 额外输入：同场某类文件的最新一版
     for spec in step.get("extra_inputs") or []:
@@ -776,8 +779,14 @@ def _asset_status_block(project: Path, scene: str) -> str:
                 if slots:
                     ids = "、".join(str(s.get("assetId")) for s in slots)
                     rows.append(f"- {n.get('id')} {n.get('title')} → 已绑定 {ids}")
-                elif n.get("status") in ("待替代", "已裁决"):
-                    rows.append(f"- {n.get('id')} {n.get('title')} → 不补（{n.get('reason') or '作者决定'}）")
+                elif n.get("status") == "已裁决":
+                    rep = (n.get("replacedBy") or "").strip()
+                    rows.append(f"- {n.get('id')} {n.get('title')} → 不补"
+                                + (f"，用 {rep} 替代" if rep else "（作者决定）"))
+                elif n.get("status") == "待替代":
+                    # 还没定替代物：这不是裁决，是缺口
+                    rows.append(f"- {n.get('id')} {n.get('title')} → 仍缺"
+                                f"（替代方式待定：原需求已判不适用，但换什么还没定）")
                 else:
                     rows.append(f"- {n.get('id')} {n.get('title')} → 仍缺")
         if not rows:
@@ -797,7 +806,9 @@ def _render(step, project, scene, episode=None, task: str = "first"):
     latest = _latest(project, step, scene, episode=scope if step["scope"] == "{episode}" else None)
     nv = _next_ver(project, step, scene, scope if step["scope"] == "{episode}" else None)
     out = step["output"].format(scene=scope, episode=scope, v=f"v{nv:03d}")
+    MISSING_INPUTS.clear()
     inputs = _inputs(project, step, scene, episode=scope if step["scope"] == "{episode}" else None)
+    gaps = list(MISSING_INPUTS)
     prompt = step["prompt"]
     prompt = prompt.replace("{{PROJECT}}", str(project))
     prompt = prompt.replace("{{SCOPE}}", scope)
@@ -812,7 +823,7 @@ def _render(step, project, scene, episode=None, task: str = "first"):
         # 连带把历史镜号、U 编号塞进一个声明只读当前剧本的新对话里。
         prompt += _asset_status_block(project, scene)
     return {"prompt": prompt, "latest": latest, "nextVersion": f"v{nv:03d}",
-            "nextPath": out, "inputs": inputs, "task": task}
+            "nextPath": out, "inputs": inputs, "task": task, "inputGaps": gaps}
 
 
 def artifact_step(project: Path, path: str):
@@ -894,6 +905,9 @@ def steps_payload(project: Path, scene: str = "N001", episode: str = None, task:
         r = _render(s, project, scene, episode, task=task)
         a = r["latest"]
         blocked_now, warns_now = _dep_gate(project, s, scene, episode)
+        if r.get("inputGaps"):
+            # 输入不齐就不派发：缺口必须挡在卡片上，不能只写进没人看的列表
+            blocked_now = list(blocked_now) + list(r["inputGaps"])
         out.append({
             "key": s["key"], "no": s["no"], "name": s["name"], "skill": s["skill"],
             "kind": s["kind"], "scope": s["scope"].replace("{scene}", scene),
@@ -1149,6 +1163,23 @@ def _extra_deps(step, rel: str, project: Path, scene: str) -> list:
     return []
 
 
+def validate_storyboard_fields(project: Path, scene: str) -> list:
+    """分镜字段契约：缺字段/重复字段/时长解析不了，都算不合格。
+
+    这些字段是工作台真正读取的，读空不会报错、只会让下游悄悄降级，
+    所以必须在登记这一步挡住。
+    """
+    try:
+        import scenes as _sc
+    except Exception:
+        return []
+    bad = []
+    for sh in _sc.shot_details(project, scene):
+        for e in sh.get("fieldErrors") or []:
+            bad.append(f"{sh['id']} {e}")
+    return bad
+
+
 def register(project: Path, step_key: str, scene: str = "N001", path: str = None, outcome: str = "passed", episode: str = None):
     step = BY_KEY.get(step_key)
     if not step:
@@ -1217,6 +1248,11 @@ def register(project: Path, step_key: str, scene: str = "N001", path: str = None
         problems = validate_prompt_file(project, rel, scene)
         if problems:
             raise ValueError("提示词文件校验未通过：" + "；".join(problems[:6]))
+    if kind == "08 分镜":
+        bad = validate_storyboard_fields(project, scene)
+        if bad:
+            raise ValueError("分镜字段不符合契约：" + "；".join(bad[:8])
+                             + f"（共 {len(bad)} 处）")
     if step.get("register") == "conclusion":
         args = ["register-conclusion", "--project", str(project), "--kind", kind,
                 "--scope", scope, "--path", rel, "--outcome", outcome]
@@ -1781,11 +1817,13 @@ def backfill_units(project: Path, scene: str = "N001") -> dict:
                                  f'"version": "v{newv:03d}"', content, count=1)
         elif kind == "08 素材需求":
             content, _ = sub_refs(content)
-            # 缺口状态要跟着改，否则正文写「缺图」、units 已经用上了
+            # 只改卡片的状态行，不碰表格里的「缺什么」——
+            # 那一列参与需求指纹，改一个字身份就变，绑定会丢。
             for r in replaced:
-                content = re.sub(r"(\|\s*" + re.escape(r["need"]) +
-                                 r"\s*\|[^|]*\|)[^|]*(\|)", r"\1已回填 " + r["asset"] + r"\2",
-                                 content, count=1)
+                content = re.sub(
+                    r"(^## " + re.escape(r["need"]) + r"\b[^\n]*\n+状态[:：])\s*缺图[^\n]*",
+                    lambda m_, a=r["asset"]: m_.group(1) + f"已回填（{a}）",
+                    content, count=1, flags=re.M)
             tail = ["", f"## 回填记录（v{newv:03d}）", ""]
             tail += [f"- {r['need']} → {r['asset']}" for r in replaced]
             tail += [f"- {need} → 不补（已裁决），删掉对应待补" for need in dropped_applied]

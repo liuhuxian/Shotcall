@@ -212,6 +212,120 @@ def t_safety_total():
     shutil.rmtree(tmp)
 
 
+
+
+def t_episode_filter():
+    """E001 的场次不能拿到 E002 的剧本与审计。"""
+    files = {
+        "05-正式剧本/E001/screenplay-v001.md": "# E1 剧本\n",
+        "05-正式剧本/E001/screenplay-timing-audit-v001.md": "# E1 时长\n",
+        "05-正式剧本/E001/novel-adaptation-audit-v001.md": "# E1 对账\n",
+        "05-正式剧本/E001/production-breakdown-v001.md": "# E1 拆解\n",
+        "05-正式剧本/E002/screenplay-v001.md": "# E2 剧本\n",
+        "05-正式剧本/E002/screenplay-timing-audit-v001.md": "# E2 时长\n",
+        "05-正式剧本/E002/novel-adaptation-audit-v001.md": "# E2 对账\n",
+        "05-正式剧本/E002/production-breakdown-v001.md": "# E2 拆解\n",
+        "07-图像资产/assets-v001.md": "# 资产\n",
+    }
+    arts = [(rel, "05 正式剧本") for rel in files if rel.startswith("05-")]
+    arts.append(("07-图像资产/assets-v001.md", "07 图像资产"))
+    tmp = _mk(files, arts)
+    ins = flow._inputs(tmp, flow.BY_KEY["08"], "N001", episode="E001")
+    check("E001 不拿 E002 的剧本", not any("/E002/" in x for x in ins), ins)
+    check("E001 拿到自己的四件", sum(1 for x in ins if "/E001/" in x) == 4, ins)
+    shutil.rmtree(tmp)
+
+
+def t_pack_incomplete():
+    """08 五件缺件时整包不用，并报缺口。"""
+    files = {
+        "07-图像资产/assets-v001.md": "# 资产\n",
+        "08-镜头规划/N001/acting-v003.md": "# acting\n",
+        "08-镜头规划/N001/storyboard-v003.md": "# board\n",
+    }
+    arts = [("07-图像资产/assets-v001.md", "07 图像资产"),
+            ("08-镜头规划/N001/acting-v003.md", "08 表演主稿"),
+            ("08-镜头规划/N001/storyboard-v003.md", "08 分镜")]
+    tmp = _mk(files, arts)
+    flow.MISSING_INPUTS.clear()
+    ins = flow._inputs(tmp, flow.BY_KEY["09"], "N001")
+    check("缺件时整包不进输入", not any("08-镜头规划" in x for x in ins), ins)
+    check("缺件时报出缺口", bool(flow.MISSING_INPUTS), flow.MISSING_INPUTS)
+    shutil.rmtree(tmp)
+
+
+def t_backfill_identity():
+    """回填不能改需求身份：指纹与绑定都要保住。"""
+    head = ("| 单元 | 内部镜号 | 切点(秒) | 帧数 | 时长(秒) | 身份图 | 场景图 | 音色 | 对白 | chainFrom | 风险顺序 |\n"
+            "|---|---|---|---|---|---|---|---|---|---|---|\n")
+    row = ("| U001 | SC01-S010 | 无 | 175 | 7.291667 | C01-A | "
+           "待补（AN01 二楼平台场景参考） | 无 | 无 | null | 1 |\n")
+    needs = ("| 需求编号 | 素材类型 | 缺什么 | 服务哪些镜头或单元 | 需继承 | 不解决 |\n"
+             "|---|---|---|---|---|---|\n| AN01 | 场景图 | 二楼平台场景参考 | SC01-S050 | 二层 | 无法验证 |\n")
+    files = {
+        "07-图像资产/候选图片/L10-A/x.png": "\x89PNG",
+        "07-图像资产/资产绑定/asset-bindings-r000001-abcdef012345.md":
+            "## L10-A\n- 资产 ID：L10-A\n- 类型与状态：scene / L10-A\n"
+            "- 已采用版本：v1\n- 图片：07-图像资产/候选图片/L10-A/x.png\n",
+        "08-镜头规划/N001/units-v003.md": head + row,
+        "08-镜头规划/N001/storyboard-v003.md": "### Shot SC01-S010\n- Covers: x\n",
+        "08-镜头规划/N001/continuity-ledger-v003.json": '{"version":"v003"}\n',
+        "08-镜头规划/N001/acting-v003.md": "# acting\n",
+        "08-镜头规划/N001/asset-needs-v003.md": needs,
+    }
+    tmp = _mk(files, [("08-镜头规划/N001/acting-v003.md", "08 表演主稿"),
+                      ("08-镜头规划/N001/storyboard-v003.md", "08 分镜"),
+                      ("08-镜头规划/N001/continuity-ledger-v003.json", "08 连续性台账"),
+                      ("08-镜头规划/N001/asset-needs-v003.md", "08 素材需求"),
+                      ("08-镜头规划/N001/units-v003.md", "08 生成单元")])
+    fp0 = assetneeds.merged(tmp)[0]["needs"][0]["fp"]
+    assetneeds.build_workorder(tmp, "N001", fp0, "scene", asset_id="L10-A")
+    st = assetneeds.load_state(tmp)
+    st["scenes"]["N001"][fp0]["slots"][0]["bound"] = True
+    assetneeds.save_state(tmp, st)
+    try:
+        flow.backfill_units(tmp, "N001")
+    except Exception:
+        pass
+    need = assetneeds.merged(tmp)[0]["needs"][0]
+    check("回填后需求指纹不变", need["fp"] == fp0, need["fp"])
+    check("回填后绑定还在", [s.get("assetId") for s in need["slots"]] == ["L10-A"], need["slots"])
+    shutil.rmtree(tmp)
+
+
+def t_replaced_wording():
+    """「待替代」不能被写成「不补」。"""
+    tmp = _mk({"08-镜头规划/N001/asset-needs-v001.md":
+               "| 需求编号 | 素材类型 | 缺什么 | 服务哪些镜头或单元 | 需继承 | 不解决 |\n"
+               "|---|---|---|---|---|---|\n| AN01 | 场景图 | 二楼平台场景参考 | SC01-S050 | 二层 | 无法验证 |\n"},
+              [])
+    (tmp / "制作运行/素材需求.json").write_text(json.dumps(
+        {"version": 2, "scenes": {"N001": {"f1": {"decision": "reject", "replacedBy": ""}}}},
+        ensure_ascii=False), encoding="utf-8")
+    fp = assetneeds.merged(tmp)[0]["needs"][0]["fp"]
+    st = assetneeds.load_state(tmp)
+    st["scenes"]["N001"] = {fp: {"decision": "reject", "replacedBy": ""}}
+    assetneeds.save_state(tmp, st)
+    text = flow._asset_status_block(tmp, "N001")
+    check("待替代不写成不补", "不补" not in text, text)
+    check("待替代标为仍缺", "仍缺" in text, text)
+    shutil.rmtree(tmp)
+
+
+def t_field_gate():
+    """分镜字段错误会进入登记校验函数。"""
+    tmp = _mk({
+        "08-镜头规划/N001/units-v001.md":
+            "| 单元 | 内部镜号 | 切点(秒) | 帧数 | 时长(秒) | 身份图 | 场景图 | 音色 | 对白 | chainFrom | 风险顺序 |\n"
+            "|---|---|---|---|---|---|---|---|---|---|---|\n"
+            "| U001 | SC01-S010 | 无 | 175 | 7.291667 | C01-A | 无 | 无 | 无 | null | 1 |\n",
+        "08-镜头规划/N001/storyboard-v001.md": "### Shot SC01-S010\n- Duration: 7.291667\n- Covers: x\n",
+    }, [])
+    bad = flow.validate_storyboard_fields(tmp, "N001")
+    check("缺字段进入登记校验", any("缺字段" in x for x in bad), bad)
+    shutil.rmtree(tmp)
+
+
 def main():
     print("= 08/09 回归 =")
     t_task_split()
@@ -220,6 +334,11 @@ def main():
     t_strict_fields()
     t_backfill_consistent()
     t_safety_total()
+    t_episode_filter()
+    t_pack_incomplete()
+    t_backfill_identity()
+    t_replaced_wording()
+    t_field_gate()
     print(f"\n通过 {len(PASS)} · 失败 {len(FAIL)}")
     for x in FAIL:
         print("  ✗", x)
