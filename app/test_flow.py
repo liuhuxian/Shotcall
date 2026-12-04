@@ -40,9 +40,9 @@ def main():
 
     p09 = flow._prompt_09()
     check("09 卡片给出固定文件骨架", all(x in p09 for x in
-          ("## 单元提示词", "## 编译核对", "### U001｜", "写法禁令")), p09[:60])
+          ("## 单元提示词", "## 编译核对", "### {{单元ID}}｜", "subject_definitions")), p09[:60])
     check("09 卡片要求过程说明不进文件",
-          "不写「本轮做什么" in p09 and "完成后在对话里汇报" in p09, "")
+          "不附 08 原文、过程说明或自述" in p09 and "完成后在对话汇报" in p09, "")
 
     step08 = next(x for x in flow.STEPS if x["key"] == "08")
     p08 = flow._render(step08, REAL, "N001")["prompt"]
