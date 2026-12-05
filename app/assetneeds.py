@@ -98,7 +98,7 @@ def parse_file(md_path: Path) -> list:
             break
 
     cards = {}
-    for m in re.finditer(r"^## (AN\d+)\s*(.+?)$", text, re.M):
+    for m in re.finditer(r"^## (AN\d+)\s*(.*)$", text, re.M):
         body = text[m.end(): text.find("\n## ", m.end()) if text.find("\n## ", m.end()) != -1 else len(text)]
         cards[m.group(1)] = {"title": m.group(2).strip(), "body": body.strip()}
 
@@ -138,7 +138,11 @@ def parse_file(md_path: Path) -> list:
         if nm2:
             note = nm2.group(1).strip()
 
-        title = card.get("title") or missing
+        # 名称以表里的「缺什么」为准：它是「名称：缺口说明」的写法。
+        # 不能拿「## AN04交接」这种小节标题当需求名——那会把"交接"变成了资产名。
+        title = missing or card.get("title") or ""
+        if not title:
+            title = card.get("title") or nid
         out.append({
             "id": nid,
             "fingerprint": fingerprint(md_path.parent.name, typ, title, missing, serves_text, inherit,
@@ -444,10 +448,12 @@ def build_workorder(project: Path, scene: str, fp: str, kind: str,
             except Exception:
                 pass
     asset_id = asset_id or next_asset_id(project, kind)
+    # 需求标题常常是「名称：缺口说明」，资产名只取冒号前的名称
+    clean_title = str(need.get("title") or "").split("：")[0].split(":")[0].strip()
     slot = {
         "assetId": asset_id,
         "type": kind,
-        "label": label or need["title"],
+        "label": label or clean_title or need["title"],
         "descriptor": need["descriptor"],
         "prompt": need["prompt"],
         "promptDraft": (need["prompt"] and "full") or ("descriptor" if need["descriptor"] else "missing"),
