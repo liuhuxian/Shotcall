@@ -37,7 +37,14 @@ def parse_table(md: str) -> tuple[dict, list]:
 
     正文后面可能还有“帧级分镜”表（单元/镜号/帧范围…），不能再被当成单元行。
     """
-    lines = [l for l in md.splitlines() if l.strip().startswith("|")]
+    # 表格可能带首尾竖线，也可能写成「单元 | 内部镜号 | …」这种无边框形式；
+    # 只要这一行有竖线且不是纯分隔行，就当成表格行。
+    lines = []
+    for l in md.splitlines():
+        s = l.strip()
+        if "|" not in s or re.fullmatch(r"[\|\-: ]+", s):
+            continue
+        lines.append(s if s.startswith("|") else "| " + s)
     header = None
     rest = []
     for i, line in enumerate(lines):
@@ -136,12 +143,17 @@ def resolved_pending(project: Path, label: str, scene: str = "") -> dict:
         for sc in assetneeds.merged(project):
             if scene and sc.get("scene") != scene:
                 continue
-            for n in sc.get("needs") or []:
-                if n.get("id") != m.group(1):
-                    continue
-                # 同场同号还不够：名称也要对得上，防止同场改版后串号
-                if want_title and n.get("title") and want_title != n.get("title"):
-                    continue
+            hits = [n for n in (sc.get("needs") or []) if n.get("id") == m.group(1)]
+            if not hits:
+                continue
+            # 名称优先精确匹配，其次前缀匹配（新版会在标题后补用途说明），
+            # 都匹配不到才退回同场同号的唯一一条。
+            exact = [n for n in hits if (n.get("title") or "").strip() == want_title]
+            prefix = [n for n in hits if want_title and (n.get("title") or "").startswith(want_title)]
+            # 标题对不上就不是同一条需求：宁可不解析，也不能把别的场景图当成本镜的。
+            # 只有标签里根本没写名称（「待补（AN01）」）时，才允许退回同场同号的唯一一条。
+            chosen = exact or prefix or (hits if (not want_title and len(hits) == 1) else [])
+            for n in chosen:
                 for s in n.get("slots") or []:
                     if not s.get("bound"):
                         continue
@@ -149,6 +161,7 @@ def resolved_pending(project: Path, label: str, scene: str = "") -> dict:
                     if aid:
                         return {"assetId": aid, "title": n.get("title") or "",
                                 "type": s.get("type") or n.get("type") or ""}
+                break
     except Exception:
         return {}
     return {}
@@ -158,8 +171,28 @@ def is_pending(text: str) -> bool:
     return PENDING in (text or "")
 
 
+ASSET_ID_RE = re.compile(r"[A-Z]\d{2}(?:[-／][A-Za-z])?")
+
+
+def clean_id(token: str) -> str:
+    """从「L02-A（仅后门／走廊材质辅助）」里取出资产 ID。
+
+    08 现在会在 ID 后面写用途说明，括号内容不是 ID 的一部分。
+    """
+    tok = (token or "").strip()
+    m = ASSET_ID_RE.match(tok)
+    return m.group(0) if m else tok
+
+
 def split_ids(cell_text: str) -> list:
-    return [x.strip() for x in re.split(r"[、，,;；+\s]+", cell_text or "") if x.strip() and x.strip() not in ("—", "-", "无")]
+    out = []
+    for x in re.split(r"[、，,;；+\s]+", cell_text or ""):
+        x = x.strip()
+        if not x or x in ("—", "-", "无"):
+            continue
+        out.append(clean_id(x))
+    # 去重保序
+    return list(dict.fromkeys(out))
 
 
 def load_voices(project: Path) -> dict:
@@ -338,6 +371,11 @@ def build_block(project: Path, md_path: Path, storyboard_hint: str = None) -> di
                                        "assetId": got["assetId"], "role": "voice-identity"})
                         continue
                 pending.append({"slot": "voice", "label": seg})
+                continue
+            # 作者决定不补音色时，08 会写「C06无参考（作者决定不补）」这种说明，
+            # 不能当成资产 ID 去解析，否则整张表都会失败。
+            if re.search(r"无参考|不补|待定", seg):
+                aroles.append({"index": 0, "label": seg, "assetId": "", "role": "voice-missing"})
                 continue
             aid = seg.split("--")[-1].strip()
             aud = resolve_voice(project, aid, voices, names)

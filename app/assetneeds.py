@@ -77,7 +77,13 @@ def fingerprint(scene: str, typ: str, title: str, missing: str, serves: str, inh
 def parse_file(md_path: Path) -> list:
     """解析需求：表头行 + 后面的详细卡（描述符/提示词/参考职责）。"""
     text = md_path.read_text(encoding="utf-8")
-    lines = [l for l in text.splitlines() if l.strip().startswith("|")]
+    # 表格可能带首尾竖线，也可能写成「需求编号 | 素材类型 | …」无边框形式
+    lines = []
+    for l in text.splitlines():
+        s = l.strip()
+        if "|" not in s or re.fullmatch(r"[\|\-: ]+", s):
+            continue
+        lines.append(s if s.startswith("|") else "| " + s)
     header, rows = None, []
     for i, line in enumerate(lines):
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
@@ -253,7 +259,9 @@ def _migrate(scene: str, saved: dict, needs: list) -> dict:
     只搬运，不改决定；搬过来的记录会带 migratedFrom，界面上能看见。
     """
     fps = {n["fingerprint"] for n in needs}
-    titles = {(n["title"], n["type"]) for n in needs}
+    ids = {}
+    for n in needs:
+        ids.setdefault(n["id"], []).append(n)
     out = dict(saved)
     for fp, rec in list(saved.items()):
         if fp.startswith("__") or fp in fps:
@@ -262,8 +270,13 @@ def _migrate(scene: str, saved: dict, needs: list) -> dict:
         hit = None
         for s in slots:
             lab = str(s.get("label") or "").strip()
+            sn = str(s.get("sourceNeed") or "").strip()
             for n in needs:
-                if lab and lab == n["title"] and n["fingerprint"] not in out:
+                if n["fingerprint"] in out:
+                    continue
+                # 名称一致，或同一个 AN 编号（同场唯一）——后者用来接住
+                # 「标题被补上用途说明后指纹变了」的情况，否则绑定会丢。
+                if (lab and lab == n["title"]) or (sn and sn == n["id"] and len(ids.get(sn, [])) == 1):
                     hit = n
                     break
             if hit:

@@ -13,11 +13,17 @@ if not (P / "08-镜头规划/N001").is_dir():
 
 d = scenes.unit_details(P, "N001")
 assert d["source"] == scenes._latest_units_path(P, "N001").name, d["source"]
-assert len(d["units"]) == 5, len(d["units"])
+# 不写死单元数：场次会随 08 重跑变化，这里只验证「解析与回链成立」。
+assert len(d["units"]) >= 1, len(d["units"])
 by = {u["id"]: u for u in d["units"]}
-assert by["U005"]["shots"] == "SC01-S065；SC01-S070", by["U005"]
 shots = {s["id"]: s for s in scenes.shot_details(P, "N001")}
-assert shots["SC01-S065"]["unit"] == "U005", shots["SC01-S065"]
+# 每个单元声明的镜号，都能在分镜明细里回链到它自己
+for uid, u in by.items():
+    for sid in [x.strip() for x in u["shots"].replace("/", "；").split("；") if x.strip()]:
+        if sid in shots:
+            assert shots[sid]["unit"] == uid, (sid, shots[sid]["unit"], uid)
+linked = [sid for sid, s in shots.items() if s.get("unit")]
+assert linked, "没有任何镜头回链到单元"
 
 b = scenes.build(P)["scenes"]
 n1 = next(s for s in b if s["id"] == "N001")

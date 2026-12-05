@@ -44,8 +44,15 @@ def cell(row: dict, name: str) -> str:
 
 
 def split_ids(text: str) -> list:
-    return [x.strip() for x in re.split(r"[、，,;；+\s]+", text or "")
-            if x.strip() and x.strip() not in ("—", "-", "无")]
+    """拆素材单元格并取出资产 ID：08 会在 ID 后写用途说明，括号不是 ID。"""
+    out = []
+    for x in re.split(r"[、，,;；+\s]+", text or ""):
+        x = x.strip()
+        if not x or x in ("—", "-", "无"):
+            continue
+        m = re.match(r"[A-Z]\d{2}(?:[-／][A-Za-z])?", x)
+        out.append(m.group(0) if m else x)
+    return list(dict.fromkeys(out))
 
 
 def _resolvable(project, scene: str, label: str) -> bool:
@@ -145,10 +152,12 @@ def main() -> int:
         cuts = []
         head = re.split(r"[（(]", raw_cut)[0]
         if head and head.strip() not in ("无", "—", "-", ""):
-            for part in re.split(r"[、，,]", head):
-                m2 = re.search(r"[\d.]+", part)
-                if m2:
-                    cuts.append(float(m2.group()))
+            nums = [float(x) for x in re.findall(r"\d+\.\d+", head)]
+            # 新写法「起点 / 内部切点… / 终点」把首尾也算进去了，先剥掉；
+            # 旧写法只列内部切点，保持原样。
+            if len(nums) >= 2 and abs(nums[0]) < 1e-9 and abs(nums[-1] - frames / FPS) < 0.01:
+                nums = nums[1:-1]
+            cuts = nums
         if len(ids) > 1:
             chk(f"{uid} 切点数 = 镜头数-1", len(cuts) == len(ids) - 1, f"{len(cuts)} vs {len(ids)-1}")
             chk(f"{uid} 切点递增", cuts == sorted(cuts))
@@ -188,6 +197,9 @@ def main() -> int:
                     ok.append(f"{uid} 音色 待补已解析：{seg}")
                 else:
                     warn.append(f"{uid} 音色 待补：{seg}")
+                continue
+            if re.search(r"无参考|不补|待定", seg):
+                warn.append(f"{uid} 音色未提供参考：{seg}")
                 continue
             aid = seg.split("--")[-1].strip()
             nm = (names.get(aid) or "").split("·")[0]
