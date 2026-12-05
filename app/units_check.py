@@ -46,7 +46,8 @@ def cell(row: dict, name: str) -> str:
 def split_ids(text: str) -> list:
     """拆素材单元格并取出资产 ID：08 会在 ID 后写用途说明，括号不是 ID。"""
     out = []
-    for x in re.split(r"[、，,;；+\s]+", text or ""):
+    text = re.sub(r"[（(][^）)]*[）)]", "", text or "")
+    for x in re.split(r"[、，,;；+\s]+", text):
         x = x.strip()
         if not x or x in ("—", "-", "无"):
             continue

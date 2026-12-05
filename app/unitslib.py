@@ -186,7 +186,10 @@ def clean_id(token: str) -> str:
 
 def split_ids(cell_text: str) -> list:
     out = []
-    for x in re.split(r"[、，,;；+\s]+", cell_text or ""):
+    # 先去掉括号注解：「L11-A（作者已修同路径当前图，hash见台账）」
+    # 括号里的逗号会把注解切成碎词，最后被当成资产 ID 去解析。
+    clean_text = re.sub(r"[（(][^）)]*[）)]", "", cell_text or "")
+    for x in re.split(r"[、，,;；+\s]+", clean_text):
         x = x.strip()
         if not x or x in ("—", "-", "无"):
             continue
