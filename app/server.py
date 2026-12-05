@@ -1958,6 +1958,20 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._send(500, json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode("utf-8"),
                            "application/json; charset=utf-8")
+        elif path == "/api/voice/files":
+            try:
+                files = []
+                for d in ("07-图像资产/角色音色", "07-图像资产/音频"):
+                    root = PROJECT / d
+                    if not root.is_dir():
+                        continue
+                    for f in sorted(root.rglob("*.wav")):
+                        files.append(str(f.relative_to(PROJECT)))
+                self._send(200, json.dumps({"files": files}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            except Exception as e:
+                self._send(500, json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
         elif path == "/api/asset-needs/decisions":
             q5 = urllib.parse.parse_qs(urllib.parse.urlparse(self.query_path).query)
             sid = q5.get("scene", ["N001"])[0]
@@ -3307,6 +3321,35 @@ class Handler(BaseHTTPRequestHandler):
                 res = assetneeds.reuse_asset(PROJECT, str(body.get("scene") or "N001"),
                                              str(body.get("fp") or ""), str(body.get("assetId") or ""))
                 self._send(200, json.dumps({"ok": True, **res}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            except Exception as e:
+                self._send(400, json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            return
+        if path == "/api/voice/bind":
+            try:
+                body = self._json_body()
+                asset = str(body.get("asset") or "").strip()
+                rel = str(body.get("file") or "").strip()
+                if not asset or not rel:
+                    raise ValueError("asset / file 必填")
+                f = (PROJECT / rel).resolve()
+                if not _inside(PROJECT, f) or not f.is_file():
+                    raise ValueError("文件不在项目内或不存在")
+                if f.suffix.lower() != ".wav":
+                    raise ValueError("音色只接受 .wav")
+                vp = PROJECT / "00-项目管理/工作台/voices.json"
+                vp.parent.mkdir(parents=True, exist_ok=True)
+                data = {}
+                if vp.is_file():
+                    try:
+                        data = json.loads(vp.read_text(encoding="utf-8"))
+                    except Exception:
+                        data = {}
+                data[asset] = rel
+                vp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+                self._send(200, json.dumps({"ok": True, "asset": asset, "file": rel},
+                                           ensure_ascii=False).encode("utf-8"),
                            "application/json; charset=utf-8")
             except Exception as e:
                 self._send(400, json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode("utf-8"),
