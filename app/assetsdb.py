@@ -635,6 +635,10 @@ def build(project: Path) -> dict:
                 continue
             if not _re.fullmatch(r"[A-Z]\d{2}(?:-[A-Za-z])?", key):
                 continue      # 只收标准资产号；分镜九宫格之类不算资产
+            if key.upper().endswith("-V"):
+                # 音色由 voice 模块统一提供（带音频绑定与播放）这里不收，
+                # 否则会先占位、把真正的音色记录挤掉，界面上就成了「未绑定」。
+                continue
             head = key[:1].upper()
             typ = {"L": "scene", "C": "character", "P": "prop"}.get(head, "extra")
             if key.upper().endswith("-V"):
