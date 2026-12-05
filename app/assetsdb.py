@@ -618,12 +618,27 @@ def build(project: Path) -> dict:
     try:
         import re as _re
         have = {str(a.get("id", "")).split("／")[0] for a in assets}
+        # 绑定表的键不统一：有的是槽位号（C02，stateId 才是 C02-A），
+        # 有的是状态号（L10-A），有的带双横线（C01--C01-A）。
+        # 一律归一到状态号再比对，否则会给同一资产凭空造出第二张卡。
+        by_state = {}
         for aid, rec in (parse_bindings(project) or {}).items():
-            key = str(aid).split("--")[-1].strip()
-            if not key or key in have:
+            st = str(rec.get("stateId") or "").strip()
+            key = (st or str(aid).split("--")[-1]).strip()
+            if not key:
                 continue
+            prev = by_state.get(key)
+            if prev is None or (bool(rec.get("image")) and not prev.get("image")):
+                by_state[key] = rec
+        for key, rec in by_state.items():
+            if key in have:
+                continue
+            if not _re.fullmatch(r"[A-Z]\d{2}(?:-[A-Za-z])?", key):
+                continue      # 只收标准资产号；分镜九宫格之类不算资产
             head = key[:1].upper()
             typ = {"L": "scene", "C": "character", "P": "prop"}.get(head, "extra")
+            if key.upper().endswith("-V"):
+                typ = "voice"
             assets.append({
                 "id": key, "name": rec.get("name") or key, "type": typ,
                 "section": "仅绑定（资产文档无卡片）",
@@ -735,6 +750,16 @@ def build(project: Path) -> dict:
                 if h.get("file") == bnd["image"] and num(h.get("version")) > num(bnd.get("version")):
                     bnd["version"] = h.get("version")
                     break
+    # 同名只留一条：音色模块和绑定补入可能给出同一个 ID
+    _seen, _uniq = set(), []
+    for a in assets:
+        k = str(a.get("id", ""))
+        if k in _seen:
+            continue
+        _seen.add(k)
+        _uniq.append(a)
+    assets = _uniq
+
     img = [a for a in assets if a.get("type") != "voice"]   # 图像资产口径保持 36 项
     vos = [a for a in assets if a.get("type") == "voice"]
     bound = sum(1 for a in img if a["bound"])

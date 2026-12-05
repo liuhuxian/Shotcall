@@ -2191,8 +2191,11 @@ function sAssetsPage(){
           :`<div style="height:110px;display:flex;align-items:center;justify-content:center" class="dim">未绑定</div>`}
         <div style="padding:7px 9px">
           <div class="mono dim" style="font-size:10px">${esc(a.id)}${
-            ' <span class="badge b-warn" style="font-size:9px" title="没有独立提示词，用的是描述符">提示词缺失</span>'
-            }${a.promptSource==='备用'?' <span class="dim" style="font-size:9px" title="文档里写作「备用完整中文提示词（本轮不排出图）」">备用词</span>':''}${
+            (a.bindingOnly)
+              ? ' <span class="badge b-mut" style="font-size:9px" title="07 里只有绑定记录，没有描述符与提示词；重新出图前需补卡">无描述卡</span>'
+              : (a.type!=='voice' && !(a.prompt||'').trim())
+                ? ' <span class="badge b-warn" style="font-size:9px" title="没有独立提示词，出图会退回描述符">提示词缺失</span>'
+                : ''}${a.promptSource==='备用'?' <span class="dim" style="font-size:9px" title="文档里写作「备用完整中文提示词（本轮不排出图）」">备用词</span>':''}${
             a.promptSource==='候选'?' <span class="dim" style="font-size:9px" title="文档里写作「原有候选提示词（留档）」">候选词</span>':''}</div>
           <div style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;text-decoration:underline dotted"
             title="打开生成历史 / 出图 / 改图" onclick="openAsset('${esc(a.id)}')">${esc(a.name)}</div>
