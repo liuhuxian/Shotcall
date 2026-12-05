@@ -612,6 +612,30 @@ def ref_asset(project: Path, path: str) -> str:
 
 def build(project: Path) -> dict:
     assets = parse_assets(project)
+    # 有绑定但资产文档里没有卡片的资产，也要出现在资产页。
+    # 之前它们只靠「补图槽」被带出来，槽一归档就从页面上消失了，
+    # 但绑定还在、units 还在用，等于资产凭空不见了。
+    try:
+        import re as _re
+        have = {str(a.get("id", "")).split("／")[0] for a in assets}
+        for aid, rec in (parse_bindings(project) or {}).items():
+            key = str(aid).split("--")[-1].strip()
+            if not key or key in have:
+                continue
+            head = key[:1].upper()
+            typ = {"L": "scene", "C": "character", "P": "prop"}.get(head, "extra")
+            assets.append({
+                "id": key, "name": rec.get("name") or key, "type": typ,
+                "section": "仅绑定（资产文档无卡片）",
+                "ignored": False, "bound": bool((rec.get("image") or "").strip()),
+                "binding": rec, "bindingSlot": {"assetId": key},
+                "descriptor": "", "prompt": "",
+                "bindingOnly": True,
+            })
+            have.add(key)
+    except Exception:
+        pass
+
     # 补图需求采纳后建的槽：还没写进 assets 文档，也要能在资产页出图与绑定
     try:
         import assetneeds
