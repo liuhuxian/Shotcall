@@ -267,7 +267,8 @@ def _prompt_09():
 
 08 缺少或冲突的关键机位、光照、调度、首尾状态，退回 08 处理；
 不得通过增删镜头、压缩对白、补动作或替换素材消解冲突。
-已声明的“待补（ANxx 名称）”原样保留，不视为可用素材。
+units 里写“待补（ANxx 名称）”的，先看下面「待补解析」：
+已解析的按其资产 ID 与参考图使用；未解析的才原样保留为待补。
 
 二、编译要求
 
@@ -872,6 +873,31 @@ def _inputs(project: Path, step, scene=None, episode=None):
 TASK_TYPES = {"first": "首次规划", "replan": "重新规划"}
 
 
+def _pending_resolution(project: Path, scene: str) -> str:
+    """把已绑定的「待补」解析成资产 ID，直接交给 09。
+
+    units 里那行文字不会因为绑定而改写，而 09 是照抄 units 的；
+    不给出这张表，Agent 只能把「待补」原样写进提示词。
+    """
+    try:
+        import assetneeds as _an
+        rows = []
+        for sc in _an.merged(project):
+            if sc.get("scene") != scene:
+                continue
+            for n in sc.get("needs") or []:
+                for s in n.get("slots") or []:
+                    if s.get("bound") and s.get("assetId"):
+                        rows.append(f"- {n.get('id')} {n.get('title')} → {s.get('assetId')}")
+                        break
+        if not rows:
+            return ""
+        return ("\n\n---\n\n待补解析（由导演台按当前绑定给出，直接按此使用）：\n"
+                + "\n".join(rows) + "\n")
+    except Exception:
+        return ""
+
+
 def _asset_status_block(project: Path, scene: str) -> str:
     """本轮素材现状：只报事实，不下发替换清单，避免被当成旧规划继续沿用。"""
     try:
@@ -929,6 +955,8 @@ def _render(step, project, scene, episode=None, task: str = "first",
     prompt = prompt.replace("{{v}}", f"v{nv:03d}")
     prompt = prompt.replace("{{镜号}}", "SC01-S010")
     prompt = prompt.replace("{{六位小数}}", "7.291667")
+    if step.get("key") == "09":
+        prompt += _pending_resolution(project, scene)
     if step.get("key") == "08":
         # 按任务类型分流：只有创作类任务才附素材现状。
         # 回填不走这张卡（另有 backfill_units 机械处理），
