@@ -716,6 +716,14 @@ def _save_video(project: Path, port: int, item: dict, scene: str, unit: str, see
     out = project / RESULT_DIR / scene / unit / f"{seed}.mp4"
     k = 2
     while out.exists():
+        # 同一份产物被收两次（后台轮询 + 手动刷新同时命中）时，
+        # 不是又生成了一条新片，而是同一条片子被存了两遍。
+        # 内容逐字节相同就直接复用，不再造 {seed}_2.mp4。
+        try:
+            if out.read_bytes() == data:
+                return out
+        except Exception:
+            pass
         out = project / RESULT_DIR / scene / unit / f"{seed}_{k}.mp4"
         k += 1
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -762,12 +770,22 @@ def recover(project: Path) -> list:
                 # ① 已登记的任务：按 promptId 命中
                 owner = next((j for j in _jobs.values() if j.get("promptId") == pid), None)
                 if owner is not None:
-                    if owner.get("file"):
-                        continue
-                    scene = owner.get("scene") or "N001"
-                    unit = owner.get("unit") or "X"
-                    f = _save_video(project, port, outs[-1], scene, unit, owner.get("seed") or seed)
                     with _lock:
+                        # 抢占标记：两个轮询同时命中同一条产物时，
+                        # 只让第一个保存，第二个看到 file 直接跳过。
+                        if owner.get("file") or owner.get("_saving"):
+                            continue
+                        owner["_saving"] = True
+                    try:
+                        scene = owner.get("scene") or "N001"
+                        unit = owner.get("unit") or "X"
+                        f = _save_video(project, port, outs[-1], scene, unit, owner.get("seed") or seed)
+                    except Exception:
+                        with _lock:
+                            owner.pop("_saving", None)
+                        raise
+                    with _lock:
+                        owner.pop("_saving", None)
                         fin = time.time()
                         owner.update({"status": "done", "file": str(f.relative_to(project)),
                                       "finishedAt": fin})
@@ -783,8 +801,10 @@ def recover(project: Path) -> list:
                     continue
                 sc, unit_obj = units[text]
                 uid = unit_obj["id"]
-                if (sc, uid, seed) in known:
-                    continue
+                with _lock:
+                    if (sc, uid, seed) in known:
+                        continue
+                    known.add((sc, uid, seed))     # 先占位，避免并发重复收
                 f = _save_video(project, port, outs[-1], sc, uid, seed)
                 jid = f"RECOVER-{uid}-{seed}"
                 with _lock:
@@ -796,7 +816,6 @@ def recover(project: Path) -> list:
                                   "queuedAt": time.time(), "startedAt": None, "prompt": text,
                                   "refs": [r["file"] for r in (unit_obj.get("refs") or []) if r.get("exists")]}
                     _order.append(jid)
-                    known.add((sc, uid, seed))
                 _save()
                 saved.append(str(f.relative_to(project)))
             except Exception as e:
