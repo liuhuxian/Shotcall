@@ -299,13 +299,6 @@ def _pending_gate(scene: str, units: list) -> tuple:
         label = f"{b['column']}待补（{b['need']} {b['title']}）" if b.get("need") \
             else f"{b['column']}待补（{b['title']}）"
         by_unit.setdefault(b["unit"], []).append(label)
-    # 已回填但核对没过：units 里不再写「待补」，资产却还没核过空间事实
-    try:
-        unchecked = _an.unchecked_assets_for(PROJECT, scene, [it["unit"]["id"] for it in units])
-    except Exception:
-        unchecked = {}
-    for uid, assets in unchecked.items():
-        by_unit.setdefault(uid, []).append("未核对：" + "、".join(assets))
     # 接续链：前置被拦时，后面的也不能单独跑（否则用旧成片接续或直接失败）
     blocked = set(by_unit)
     changed_chain = True
