@@ -873,6 +873,37 @@ def _inputs(project: Path, step, scene=None, episode=None):
 TASK_TYPES = {"first": "首次规划", "replan": "重新规划"}
 
 
+def _backfill_hint(project: Path, scene: str) -> dict:
+    """还有多少「已绑定但 units 仍写待补」的引用，可以机械回填。"""
+    try:
+        import assetneeds as _an
+        ready = {}
+        for sc in _an.merged(project):
+            if sc.get("scene") != scene:
+                continue
+            for n in sc.get("needs") or []:
+                for s in n.get("slots") or []:
+                    if s.get("bound") and s.get("assetId"):
+                        ready[str(n.get("id"))] = str(s.get("assetId"))
+                        break
+        if not ready:
+            return {"count": 0, "items": []}
+        # units 里还写着这些「待补」才算需要回填
+        units_rel = ""
+        for a in _all(project):
+            if a.get("kind") == "08 生成单元" and a.get("scope") == scene and _is_confirmed(a):
+                if not units_rel or _ver(a["path"]) > _ver(units_rel):
+                    units_rel = a["path"]
+        if not units_rel:
+            return {"count": 0, "items": []}
+        txt = (project / units_rel).read_text(encoding="utf-8")
+        items = {k: v for k, v in ready.items() if f"待补（{k} " in txt or f"待补({k} " in txt}
+        return {"count": len(items), "items": [f"{k} → {v}" for k, v in items.items()],
+                "units": units_rel}
+    except Exception:
+        return {"count": 0, "items": []}
+
+
 def _pending_resolution(project: Path, scene: str) -> str:
     """把已绑定的「待补」解析成资产 ID，直接交给 09。
 
@@ -1072,6 +1103,7 @@ def steps_payload(project: Path, scene: str = "N001", episode: str = None, task:
             "depWarnings": warns_now,
             "recompileNote": (a or {}).get("recompileNote"),
             "staleDeps": (_stale_index(project).get((a or {}).get("path")) if a else None) or [],
+            "backfill": (_backfill_hint(project, scene) if (s.get("key") == "08" and scene) else None),
             "outputs": _outputs(project, step_obj, scene, episode),
         })
     for x in out:

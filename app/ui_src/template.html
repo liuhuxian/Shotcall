@@ -3366,6 +3366,18 @@ async function returnFlow(key){
   toast('已记录退回：'+(j.record?.note||''));
   FLOW.data=null; await loadFlow(FLOW.scene||'N001',true); render();
 }
+async function runBackfill(scene){
+  if(!confirm('生成回填版？\n\n会把 units 里的「待补（ANxx …）」替换成已绑定的资产 ID，\n其余四件原样复制到同一版本。产出为草稿，仍需确认。')) return;
+  toast('正在回填…');
+  const r = await fetch('/api/workflow/backfill', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({scene})});
+  const j = await r.json();
+  if(!r.ok) return toast(j.error || '回填失败');
+  toast('已生成 ' + j.version + '：' + (j.created||[]).length + ' 个文件（草稿）');
+  FLOW.data = null; STG.data = null;
+  await loadFlow(scene, true); await loadStages(true); render();
+}
+
 async function batchFlow(action){
   if(!window.confirm((action==='register'?'登记所有阶段的新文件':'确认所有待确认草稿')+'？\n会逐个调用登记/确认，失败项会保留。')) return;
   const r=await fetch('/api/workflow/batch',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -3442,6 +3454,12 @@ function sFlow(onlyStage){
         ${st.recompileNote?`<div style="margin-bottom:8px;padding:7px 9px;border:1px solid var(--warn);border-radius:6px;
             font-size:11px;color:var(--warn);line-height:1.6">
             <b>提示词需要重编：</b>${esc(st.recompileNote)}</div>`:''}
+        ${(st.backfill&&st.backfill.count)?`<div style="margin-bottom:8px;padding:7px 9px;border:1px solid var(--acc);border-radius:6px;font-size:11px">
+            <b>可机械回填：</b>${st.backfill.count} 处已绑定的素材，units 里还写着「待补」
+            <div class="dim" style="font-size:10.5px;margin-top:2px">${st.backfill.items.map(esc).join('、')}</div>
+            <div style="margin-top:6px"><button class="btn acc" style="font-size:10.5px;padding:2px 10px"
+              onclick="runBackfill('${esc(FLOW.scene||"N001")}')">生成回填版（五件同版）</button>
+              <span class="dim" style="font-size:10px;margin-left:6px">只替换待补文本，其余逐字保留；产出草稿待确认</span></div></div>`:''}
         ${(st.newFiles||[]).length?`<div style="margin-bottom:8px;padding:6px 9px;border:1px solid var(--warn);border-radius:6px;
             font-size:11px;color:var(--warn)">
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">

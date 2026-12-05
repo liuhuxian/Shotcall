@@ -3326,6 +3326,22 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode("utf-8"),
                            "application/json; charset=utf-8")
             return
+        if path == "/api/workflow/backfill":
+            try:
+                body = self._json_body()
+                scene = str(body.get("scene") or "N001")
+                res = flow.backfill_units(PROJECT, scene)
+                payload_out = {"ok": True, **res}
+                try:
+                    payload_out["status"] = flow.steps_payload(PROJECT, scene)
+                except Exception:
+                    pass
+                self._send(200, json.dumps(payload_out, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            except Exception as e:
+                self._send(400, json.dumps({"error": str(e)[:300]}, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            return
         if path == "/api/voice/bind":
             try:
                 body = self._json_body()
