@@ -3669,7 +3669,13 @@ function sStageBody(no){
                      <button class="btn ghost" style="font-size:11px;padding:3px 9px;border-color:var(--warn);color:var(--warn)"
                        title="内容没改，只是上游换了版本；认可后恢复为已确认-当前"
                        onclick="ackUpstream('${st.no}','${esc(a.path)}')">重新认可</button></div>`
-                : `<span class="dim" style="font-size:11px">${a.confirmedAt?esc(String(a.confirmedAt).slice(0,16)):''}</span>`))}</td>
+                : (lo==='stale'
+                    ? `<div style="display:flex;gap:5px;align-items:center;justify-content:flex-end;flex-wrap:wrap">
+                         <span class="dim" style="font-size:10px">文件改过，本地确认已失效</span>
+                         <button class="btn ok" style="font-size:11px;padding:3px 9px"
+                           title="按文件当前内容重新记一次本地确认"
+                           onclick="confirmArt('${esc(a.path)}','pass')">重新确认</button></div>`
+                    : `<span class="dim" style="font-size:11px">${a.confirmedAt?esc(String(a.confirmedAt).slice(0,16)):''}</span>`)))}</td>
     </tr>`;
   }).join("");
 
