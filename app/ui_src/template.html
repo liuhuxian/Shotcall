@@ -3155,7 +3155,6 @@ async function confirmFlow(key){
   if(!drafts.length) return toast('没有待确认草稿');
   const sel=document.getElementById('flow-conf-'+key);
   const path=sel?sel.value:drafts[0].path;
-  if(!window.confirm('确认 '+(st.name||key)+' 的 '+path+'？\n确认后它会成为当前版本，旧版保留，下游可能被标记待复核。')) return;
   const r=await fetch('/api/workflow/confirm',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({step:key, scene:FLOW.scene||'N001', path, episode:normEp(FLOW.episode)||normEp(state.ep)})});
   const j=await r.json();
