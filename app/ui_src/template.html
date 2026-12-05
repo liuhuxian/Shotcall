@@ -1986,6 +1986,12 @@ async function rejectNeed(scene, fp){
   await loadAssetNeeds(true); render();
 }
 
+async function resetNeed(scene, fp, status){
+  const msg = `撤销「${status}」并退回待处理？\n\n已建的资产槽会被归档（资产本身和已绑定的图不动）。`;
+  if(!confirm(msg)) return;
+  await decideNeed(scene, fp, 'reset');
+}
+
 async function toggleNeedCheck(scene, fp, item, done){
   const r = await fetch('/api/asset-needs/check',{method:'POST',headers:{'Content-Type':'application/json'},
     body: JSON.stringify({scene, fp, item, done})});
@@ -2052,9 +2058,20 @@ function needCard(scene, n){
       <button class="btn ghost" style="font-size:10px;padding:2px 9px" onclick="decideNeed('${esc(scene)}','${esc(n.fp)}','reset')">撤销采纳</button>
     </div>`;
   } else {
+    // 已处理不等于不可改：写错、后悔、想换资产都要能退回来
+    const slots = n.slots||[];
     actions = `<div class="dim" style="font-size:10.5px;margin-top:6px">${
       n.status==='已消解'?'资产已回填，08 不再有待补':(n.status==='已裁决'?'已按替代路径处理':'已失效：新版未再提出')
-    }${(n.reason?' · 理由：'+esc(n.reason):'')}</div>`;
+    }${(n.reason?' · 理由：'+esc(n.reason):'')}</div>
+    <div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap">
+      ${slots.map(sl=>`<button class="btn ghost" style="font-size:10px;padding:2px 8px"
+        title="打开该资产的出图/绑定页"
+        onclick="openAsset('${esc(sl.assetId)}')">查看 ${esc(sl.assetId)}</button>`).join('')}
+      ${(n.status==='已消解'||n.status==='已裁决'||n.status==='已失效')?`<button class="btn ghost"
+        style="font-size:10px;padding:2px 9px;border-color:var(--warn);color:var(--warn)"
+        title="退回待处理：归档已建的槽，这条需求重新进入待决"
+        onclick="resetNeed('${esc(scene)}','${esc(n.fp)}','${esc(n.status)}')">撤销，退回待处理</button>`:''}
+    </div>`;
   }
   const checks = false && (n.checks||[]).length
     ? `<div class="dim" style="font-size:10px;margin-top:6px">核对项（建槽后逐项判定）</div>
